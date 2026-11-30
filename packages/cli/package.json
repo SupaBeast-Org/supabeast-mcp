@@ -1,0 +1,41 @@
+{
+  "name": "supabeast",
+  "version": "0.1.0",
+  "description": "One-command CLI to connect coding agents to SupaBeast Remote MCP and install the Supabase performance skill.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/SupaBeast-Org/supabeast-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SupaBeast-Org/supabeast-mcp.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/SupaBeast-Org/supabeast-mcp/issues"
+  },
+  "keywords": [
+    "supabeast",
+    "supabase",
+    "mcp",
+    "postgres",
+    "performance",
+    "cli"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "supabeast": "./bin/cli.mjs"
+  },
+  "dependencies": {
+    "@supabeast/mcp": "0.1.0"
+  },
+  "files": [
+    "bin/",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

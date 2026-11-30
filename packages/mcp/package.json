@@ -1,0 +1,48 @@
+{
+  "name": "@supabeast/mcp",
+  "version": "0.1.0",
+  "description": "Configure the read-only SupaBeast Remote MCP and companion coding-agent skill for Claude Code, Cursor, Codex, and OpenCode.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/SupaBeast-Org/supabeast-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SupaBeast-Org/supabeast-mcp.git",
+    "directory": "packages/mcp"
+  },
+  "bugs": {
+    "type": "git",
+    "url": "https://github.com/SupaBeast-Org/supabeast-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "supabase",
+    "postgres",
+    "postgresql",
+    "performance",
+    "claude-code",
+    "cursor",
+    "codex",
+    "opencode",
+    "supabeast"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "supabeast-mcp": "./bin/cli.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "skills/",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

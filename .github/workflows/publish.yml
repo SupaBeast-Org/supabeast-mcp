@@ -1,0 +1,31 @@
+name: Publish npm packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - run: npm install --no-audit --no-fund
+      - run: npm run check
+      - name: Publish @supabeast/mcp with OIDC provenance
+        working-directory: packages/mcp
+        run: npm publish --provenance --access public
+      - name: Wait for registry propagation
+        run: sleep 10
+      - name: Publish supabeast wrapper with OIDC provenance
+        working-directory: packages/cli
+        run: npm publish --provenance --access public

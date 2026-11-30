@@ -1,0 +1,17 @@
+{
+  "name": "supabeast",
+  "display_name": "SupaBeast",
+  "description": "Read-only Supabase PostgreSQL hotspots, table/RLS context, PL/pgSQL RPC tracing, generic EXPLAIN, and verified before/after speedups.",
+  "homepage": "https://supabeast.dev",
+  "repository": "https://github.com/SupaBeast-Org/supabeast-mcp",
+  "license": "MIT",
+  "transport": "streamable-http",
+  "url": "https://app.supabeast.com/mcp",
+  "auth": "oauth2",
+  "install_deeplink": "cursor://anysphere.cursor-deeplink/mcp/install?name=supabeast&config=eyJ1cmwiOiJodHRwczovL2FwcC5zdXBhYmVhc3QuY29tL21jcCJ9",
+  "mcpServers": {
+    "supabeast": {
+      "url": "https://app.supabeast.com/mcp"
+    }
+  }
+}

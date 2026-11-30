@@ -1,0 +1,16 @@
+{
+  "$schema": "https://glama.ai/mcp/schemas/server.json",
+  "name": "SupaBeast",
+  "description": "Free read-only production PostgreSQL hotspots, table/RLS inspection, RPC tracing, generic EXPLAIN, and verified speedup tracking for Supabase.",
+  "url": "https://app.supabeast.com/mcp",
+  "repository": "https://github.com/SupaBeast-Org/supabeast-mcp",
+  "license": "MIT",
+  "transport": "streamable-http",
+  "authentication": {
+    "type": "oauth2",
+    "pkce": true
+  },
+  "setup": {
+    "npx": "npx @supabeast/mcp"
+  }
+}

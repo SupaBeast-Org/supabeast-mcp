@@ -1,0 +1,21 @@
+{
+  "name": "SupaBeast",
+  "slug": "supabeast",
+  "short_description": "Read-only production PostgreSQL performance brain and before/after speedup verifier for Supabase coding agents.",
+  "homepage_url": "https://supabeast.dev",
+  "source_code_url": "https://github.com/SupaBeast-Org/supabeast-mcp",
+  "documentation_url": "https://github.com/SupaBeast-Org/supabeast-mcp#readme",
+  "security_faq_url": "https://github.com/SupaBeast-Org/supabeast-mcp/blob/main/SECURITY.md",
+  "license": "MIT",
+  "remote_url": "https://app.supabeast.com/mcp",
+  "transport": "streamable-http",
+  "authentication": "oauth2-pkce",
+  "categories": [
+    "databases",
+    "postgresql",
+    "supabase",
+    "observability",
+    "performance"
+  ],
+  "install_cli": "npx @supabeast/mcp"
+}

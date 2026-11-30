@@ -1,0 +1,23 @@
+name: SupaBeast
+description: Free read-only production PostgreSQL performance diagnosis and verified speedup tracking for Supabase apps.
+homepage: https://supabeast.dev
+repository: https://github.com/SupaBeast-Org/supabeast-mcp
+license: MIT
+remote:
+  type: streamable-http
+  url: https://app.supabeast.com/mcp
+  auth:
+    type: oauth2
+    scopes:
+      - findings:read
+      - rechecks:write
+tools:
+  - get_production_hotspots
+  - inspect_table_context
+  - trace_rpc
+  - explain_query
+  - get_health_signals
+  - list_findings
+  - get_finding
+  - record_deployment
+  - get_before_after
