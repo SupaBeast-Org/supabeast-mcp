@@ -33,7 +33,8 @@ npx supabeast logout             # Revoke and clear local CLI session
 | --- | --- |
 | `--setup` | Force interactive/cloud setup even in non-TTY scripts |
 | `--local-only` | Configure local coding agents and `SKILL.md` only (skip cloud setup) |
-| `--no-browser` | Print authorization URLs without opening a browser automatically |
+| `--open` | Open the default browser automatically without waiting for Enter |
+| `--no-browser` | Print portable authorization URLs without launching a browser |
 | `--project <ref>` | Select Supabase project ref (or name) non-interactively |
 | `--repo <owner/repo>` | Link a specific GitHub repository (`owner/repo`) |
 | `--branch <name>` | Override detected git branch for analysis |
