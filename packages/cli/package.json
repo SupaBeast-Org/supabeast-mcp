@@ -1,6 +1,6 @@
 {
   "name": "supabeast",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One-command CLI to connect coding agents to SupaBeast Remote MCP and install the Supabase performance skill.",
   "type": "module",
   "license": "MIT",
@@ -28,7 +28,7 @@
     "supabeast": "./bin/cli.mjs"
   },
   "dependencies": {
-    "@supabeast/mcp": "0.1.0"
+    "@supabeast/mcp": "0.1.1"
   },
   "files": [
     "bin/",

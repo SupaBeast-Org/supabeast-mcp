@@ -1,6 +1,6 @@
 {
   "name": "@supabeast/mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Configure the read-only SupaBeast Remote MCP and companion coding-agent skill for Claude Code, Cursor, Codex, and OpenCode.",
   "type": "module",
   "license": "MIT",
