@@ -1013,7 +1013,8 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
 
     // 16. Real CLI subprocess keeps event loop alive during poll sleep (no unsettled top-level await warning)
     {
-      clearCredential(origin, { env, homeDir });
+      const subEnv = { ...env, APPDATA: env.XDG_CONFIG_HOME };
+      clearCredential(origin, { env: subEnv, homeDir });
       mock.state.pollIntervalMs = 40;
       const wrapperBin = fileURLToPath(
         new URL("../packages/cli/bin/cli.mjs", import.meta.url),
@@ -1028,7 +1029,8 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
             ...process.env,
             HOME: homeDir,
             USERPROFILE: homeDir,
-            XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+            XDG_CONFIG_HOME: subEnv.XDG_CONFIG_HOME,
+            APPDATA: subEnv.APPDATA,
           },
           stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1069,7 +1071,7 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
         const parsed = JSON.parse(childStdout);
         assert.equal(parsed.ok, true);
         assert.equal(parsed.user.github_login, "alice");
-        assert.ok(loadCredential(origin, { env, homeDir }));
+        assert.ok(loadCredential(origin, { env: subEnv, homeDir }));
       } finally {
         mock.state.pollIntervalMs = 10;
         if (child.exitCode === null) {
