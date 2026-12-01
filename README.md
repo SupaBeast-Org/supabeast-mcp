@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
-Connect **Claude Code**, **Cursor**, **Codex CLI**, **OpenCode**, and **T3 Code** to your live Supabase PostgreSQL production performance evidence — read-only, zero customer row access, and zero BYOK LLM keys.
+Connect **Claude Code**, **Cursor**, **Codex CLI**, **Gemini CLI**, **Antigravity**, **OpenCode**, and **T3 Code** to your live Supabase PostgreSQL production performance evidence — read-only, zero customer row access, and zero BYOK LLM keys.
 
 Remote MCP endpoint: **`https://app.supabeast.com/mcp`**
 
@@ -37,12 +37,11 @@ npx supabeast logout             # Revoke and clear local CLI session
 | `--no-browser` | Print portable authorization URLs without launching a browser |
 | `--project <ref>` | Select Supabase project ref (or name) non-interactively |
 | `--repo <owner/repo>` | Link a specific GitHub repository (`owner/repo`) |
-| `--branch <name>` | Override detected git branch for analysis |
-| `--fix-branch <name>` | Set target branch for generated fix PRs |
-| `--root <path>` | Subdirectory path inside the linked GitHub repo |
+| `--branch <name>` | Deployed Git branch running against your connected database |
+| `--root <path>` | Optional subdirectory path inside the linked GitHub repo |
 | `--skip-github` | Skip optional GitHub repository linking during `init` |
 | `-y, --yes` | Accept detected local defaults without extra confirmation prompts |
-| `--client claude,cursor,codex,opencode` | Target specific clients (or `all`) |
+| `--client claude,cursor,codex,gemini,antigravity,opencode` | Target specific clients (or `all`) |
 | `--scope project` | Write project-local config instead of user home |
 | `--skill-only` | Install only `SKILL.md` |
 | `--mcp-only` | Configure only Remote MCP |
@@ -71,6 +70,18 @@ codex mcp add supabeast --url https://app.supabeast.com/mcp
 ```
 
 Or `npx @supabeast/mcp --client codex` to update `config.toml` and `~/.agents/skills/supabeast/SKILL.md`. ([Guide](./docs/clients/codex.md))
+
+### Gemini CLI
+
+```bash
+gemini mcp add --transport http supabeast https://app.supabeast.com/mcp
+```
+
+Or `npx @supabeast/mcp --client gemini` to update `~/.gemini/settings.json` (`httpUrl`) and install `~/.gemini/skills/supabeast/SKILL.md`. ([Guide](./docs/clients/gemini-cli.md))
+
+### Antigravity
+
+Add `supabeast` under `mcpServers` in `~/.gemini/config/mcp_config.json` (or `.agents/mcp_config.json`) with `{ "serverUrl": "https://app.supabeast.com/mcp" }`, or run `npx @supabeast/mcp --client antigravity`. ([Guide](./docs/clients/antigravity.md))
 
 ### OpenCode
 

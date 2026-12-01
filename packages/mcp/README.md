@@ -14,6 +14,8 @@ Or specify your client explicitly:
 npx @supabeast/mcp --client claude
 npx @supabeast/mcp --client cursor
 npx @supabeast/mcp --client codex
+npx @supabeast/mcp --client gemini
+npx @supabeast/mcp --client antigravity
 npx @supabeast/mcp --client opencode
 ```
 

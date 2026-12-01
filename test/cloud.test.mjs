@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -6,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   clearCredential,
   loadCredential,
@@ -55,10 +57,12 @@ function createMockCloudServer() {
     tokens: new Map(),
     revokedTokens: [],
     enableMcpCalls: [],
+    githubStartCalls: 0,
     githubSelectCalls: [],
     supabaseSelectCalls: [],
     connectedProject: null,
     environments: [],
+    pollIntervalMs: 10,
   };
 
   let flowCounter = 0;
@@ -127,7 +131,7 @@ function createMockCloudServer() {
           flow_id: flowId,
           auth_url: `${base}/mock-approve?flow_id=${flowId}`,
           expires_in: 600,
-          poll_interval_ms: 10,
+          poll_interval_ms: state.pollIntervalMs,
         });
         return;
       }
@@ -207,7 +211,7 @@ function createMockCloudServer() {
           flow_id: flowId,
           auth_url: `${base}/mock-approve?flow_id=${flowId}`,
           expires_in: 600,
-          poll_interval_ms: 10,
+          poll_interval_ms: state.pollIntervalMs,
         });
         return;
       }
@@ -308,6 +312,7 @@ function createMockCloudServer() {
         const authed = requireAuth(req, res);
         if (!authed) return;
         const body = await readJson(req);
+        state.githubStartCalls++;
         const flowId = `flow_gh_${++flowCounter}`;
         state.flows.set(flowId, {
           kind: "github",
@@ -364,6 +369,10 @@ function createMockCloudServer() {
         if (!flow || pkceChallenge(body.code_verifier) !== flow.challenge) {
           sendJson(res, 403, { error: "PKCE mismatch" });
           return;
+        }
+        if (typeof state.onGithubSelect === "function") {
+          const custom = state.onGithubSelect(res, body);
+          if (custom) return;
         }
         state.githubSelectCalls.push(body);
         const repoName = Number(body.repository_id) === 101 ? "acme-org/web-app" : "acme-org/other";
@@ -1006,6 +1015,206 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
       assert.equal(openCalls.length, 0);
       assert.match(streams.getOut(), /Headless or remote environment detected/);
       assert.match(streams.getOut(), /mock-approve\?flow_id=/);
+    }
+
+    // 16. Real CLI subprocess keeps event loop alive during poll sleep (no unsettled top-level await warning)
+    {
+      const subEnv = { ...env, APPDATA: env.XDG_CONFIG_HOME };
+      clearCredential(origin, { env: subEnv, homeDir });
+      mock.state.pollIntervalMs = 40;
+      const wrapperBin = fileURLToPath(
+        new URL("../packages/cli/bin/cli.mjs", import.meta.url),
+      );
+      const flowCountBefore = mock.state.flows.size;
+      const child = spawn(
+        process.execPath,
+        [wrapperBin, "login", "--no-browser", "--url", mcpUrl, "--json"],
+        {
+          cwd,
+          env: {
+            ...process.env,
+            HOME: homeDir,
+            USERPROFILE: homeDir,
+            XDG_CONFIG_HOME: subEnv.XDG_CONFIG_HOME,
+            APPDATA: subEnv.APPDATA,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let childStdout = "";
+      let childStderr = "";
+      child.stdout.on("data", (chunk) => {
+        childStdout += chunk.toString("utf8");
+      });
+      child.stderr.on("data", (chunk) => {
+        childStderr += chunk.toString("utf8");
+      });
+
+      const exitPromise = new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (code) => resolve(code));
+      });
+
+      try {
+        const deadline = Date.now() + 3_000;
+        let createdFlowId = null;
+        while (Date.now() < deadline && !createdFlowId) {
+          if (mock.state.flows.size > flowCountBefore) {
+            createdFlowId = [...mock.state.flows.keys()].at(-1);
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.ok(createdFlowId, "Expected CLI subprocess to initiate auth flow");
+
+        // Let the subprocess traverse multiple 40ms poll sleep ticks with zero other ref'd handles.
+        await new Promise((r) => setTimeout(r, 150));
+        await fetch(`${origin}/mock-approve?flow_id=${createdFlowId}`);
+
+        const exitCode = await exitPromise;
+        assert.equal(exitCode, 0, childStderr);
+        assert.doesNotMatch(childStderr, /unsettled top-level await/i);
+        const parsed = JSON.parse(childStdout);
+        assert.equal(parsed.ok, true);
+        assert.equal(parsed.user.github_login, "alice");
+        assert.ok(loadCredential(origin, { env: subEnv, homeDir }));
+      } finally {
+        mock.state.pollIntervalMs = 10;
+        if (child.exitCode === null) {
+          child.kill("SIGKILL");
+        }
+      }
+    }
+
+    // 17. Interactive `init` asks only read-only deployed branch (defaulting to repo default), preserving optional `--fix-branch` flag
+    {
+      mock.state.environments[0].repository = null;
+      mock.state.environments[0].branch = null;
+      mock.state.environments[0].fix_branch = null;
+      mock.state.environments[0].root = null;
+      mock.state.environments[0].mcp_enabled = true;
+      mock.state.githubSelectCalls = [];
+
+      const streams = captureStreams();
+      const confirmAnswers = [true, true, true]; // keep Supabase -> link GitHub -> link local repo
+      const askedInputs = [];
+      const code = await runCli(
+        ["init", "--open", "--client", "cursor", "--scope", "project", "--url", mcpUrl],
+        {
+          cwd,
+          homeDir,
+          env,
+          platform: "darwin",
+          stdout: streams.stdout,
+          stderr: streams.stderr,
+          pollIntervalMs: 10,
+          timeoutMs: 5_000,
+          openBrowserImpl: openAndFollow,
+          isInteractiveImpl: () => true,
+          createPrompterImpl: () => ({
+            confirm: async () => confirmAnswers.shift() ?? false,
+            input: async (q, def) => {
+              askedInputs.push(q);
+              return def;
+            },
+            select: async (_q, items) => items[0].value,
+          }),
+        },
+      );
+      assert.equal(code, 0, streams.getErr());
+      assert.match(
+        streams.getOut(),
+        /SupaBeast reads the deployed branch of acme-org\/web-app \(read-only\)/,
+      );
+      assert.deepEqual(askedInputs, ["Branch deployed to your connected database"]);
+      assert.deepEqual(mock.state.githubSelectCalls, [
+        {
+          flow_id: mock.state.githubSelectCalls[0]?.flow_id,
+          code_verifier: mock.state.githubSelectCalls[0]?.code_verifier,
+          repository_id: 101,
+          branch: "main",
+        },
+      ]);
+      assert.equal(Object.hasOwn(mock.state.githubSelectCalls[0], "fix_branch"), false);
+      assert.equal(Object.hasOwn(mock.state.githubSelectCalls[0], "root"), false);
+      assert.match(streams.getOut(), /acme-org\/web-app \(branch: main\)/);
+
+      // Verify `status` renders concise read-only `branch: main` (no `fix PRs` copy) even if `--fix-branch` was set
+      const flagStreams = captureStreams();
+      const flagCode = await runCli(
+        ["connect", "github", "--open", "--branch", "main", "--fix-branch", "staging", "--url", mcpUrl],
+        {
+          cwd,
+          homeDir,
+          env,
+          platform: "darwin",
+          stdout: flagStreams.stdout,
+          stderr: flagStreams.stderr,
+          pollIntervalMs: 10,
+          timeoutMs: 5_000,
+          openBrowserImpl: openAndFollow,
+        },
+      );
+      assert.equal(flagCode, 0, flagStreams.getErr());
+
+      const statusStreams = captureStreams();
+      const statusCode = await runCli(["status", "--url", mcpUrl], {
+        cwd,
+        homeDir,
+        env,
+        stdout: statusStreams.stdout,
+        stderr: statusStreams.stderr,
+      });
+      assert.equal(statusCode, 0, statusStreams.getErr());
+      assert.match(statusStreams.getOut(), /acme-org\/web-app \(branch: main\)/);
+      assert.doesNotMatch(statusStreams.getOut(), /fix PRs/);
+    }
+
+    // 18. Interactive `connect github` retries typo branch in-place without restarting browser OAuth
+    {
+      mock.state.githubStartCalls = 0;
+      mock.state.githubSelectCalls = [];
+      let selectAttempt = 0;
+      mock.state.onGithubSelect = (res, body) => {
+        selectAttempt++;
+        if (selectAttempt === 1) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: `Branch "${body.branch}" was not found on GitHub.` }));
+          return true;
+        }
+        return false;
+      };
+
+      const streams = captureStreams();
+      const confirmAnswers = [true, true]; // accept local repo -> retry on 400
+      const inputAnswers = ["typo-branch", "main"];
+      try {
+        const code = await runCli(["connect", "github", "--open", "--url", mcpUrl], {
+          cwd,
+          homeDir,
+          env,
+          platform: "darwin",
+          stdout: streams.stdout,
+          stderr: streams.stderr,
+          pollIntervalMs: 10,
+          timeoutMs: 5_000,
+          openBrowserImpl: openAndFollow,
+          isInteractiveImpl: () => true,
+          createPrompterImpl: () => ({
+            confirm: async () => confirmAnswers.shift() ?? false,
+            input: async () => inputAnswers.shift() ?? "",
+            select: async (_q, items) => items[0].value,
+          }),
+        });
+        assert.equal(code, 0, streams.getErr());
+        assert.equal(mock.state.githubStartCalls, 1);
+        assert.equal(mock.state.githubSelectCalls.length, 1);
+        assert.equal(mock.state.githubSelectCalls[0].branch, "main");
+        assert.match(streams.getOut(), /Branch "typo-branch" was not found on GitHub\./);
+        assert.match(streams.getOut(), /acme-org\/web-app \(branch: main\)/);
+      } finally {
+        mock.state.onGithubSelect = null;
+      }
     }
   } finally {
     await mock.close();

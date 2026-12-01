@@ -4,7 +4,7 @@ export const DEFAULT_MCP_URL = "https://app.supabeast.com/mcp";
 export const DEFAULT_APP_ORIGIN = "https://app.supabeast.com";
 export const PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource/mcp";
 export const AUTH_SERVER_PATH = "/.well-known/oauth-authorization-server";
-export const SUPPORTED_CLIENTS = ["claude", "cursor", "codex", "opencode"];
+export const SUPPORTED_CLIENTS = ["claude", "cursor", "codex", "gemini", "antigravity", "opencode"];
 export const PACKAGE_VERSION = "0.2.0";
 
 /** Resolve the SupaBeast web/API origin corresponding to a validated Remote MCP endpoint URL. */
@@ -17,6 +17,8 @@ export const CLIENT_LABELS = {
   claude: "Claude Code",
   cursor: "Cursor",
   codex: "Codex CLI",
+  gemini: "Gemini CLI",
+  antigravity: "Antigravity",
   opencode: "OpenCode",
 };
 
