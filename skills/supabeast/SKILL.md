@@ -73,4 +73,4 @@ After the post-deploy observation window accumulates samples:
 
 ## Setup If Not Connected
 
-If SupaBeast MCP tools are unavailable in this session, run `npx @supabeast/mcp` (or `npx supabeast init`) in your terminal to sign in via browser PKCE, connect your Supabase project (and automatically enable Remote MCP), optionally link your GitHub repository, and configure your coding agent. Check your setup anytime with `npx supabeast status` or `npx supabeast --check`.
+If SupaBeast MCP tools are unavailable in this session, run `npx @supabeast/mcp` (or `npx supabeast init`) in your terminal to sign in via browser PKCE, connect your Supabase project (and automatically enable Remote MCP), optionally link your GitHub repository, and configure your coding agent. For T3 Code (Antigravity) and Antigravity, `npx @supabeast/mcp` also writes a revocable 30-day read-only Bearer token into user-scoped `mcp_config.json` automatically (or you can generate one at `https://app.supabeast.com/connections`). Check your setup anytime with `npx supabeast status` or `npx supabeast --check`.

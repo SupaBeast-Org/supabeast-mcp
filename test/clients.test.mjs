@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
   applyClientConfig,
   detectInstalledClients,
+  findT3AntigravityConfigPaths,
   inspectClientConfig,
   mergeCodexTomlConfig,
   mergeJsonMcpConfig,
   resolveClientTarget,
+  resolveClientTargets,
 } from "../packages/mcp/src/clients.mjs";
 import { DEFAULT_MCP_URL } from "../packages/mcp/src/constants.mjs";
 
@@ -272,6 +274,7 @@ test("detectInstalledClients isolates Gemini CLI vs Antigravity and preserves co
     assert.deepEqual(inspectClientConfig(agyUser), {
       status: "configured",
       configuredUrl: DEFAULT_MCP_URL,
+      authMode: "oauth",
     });
     assert.deepEqual(JSON.parse(readFileSync(agyUser.configPath, "utf8")), {
       mcpServers: {
@@ -298,6 +301,7 @@ test("detectInstalledClients isolates Gemini CLI vs Antigravity and preserves co
     assert.deepEqual(inspectClientConfig(geminiUser), {
       status: "configured",
       configuredUrl: DEFAULT_MCP_URL,
+      authMode: "oauth",
     });
     assert.deepEqual(JSON.parse(readFileSync(geminiUser.configPath, "utf8")), {
       theme: "Default",
@@ -308,5 +312,106 @@ test("detectInstalledClients isolates Gemini CLI vs Antigravity and preserves co
     mkdirSync(path.join(cwd, ".agents"), { recursive: true });
     writeFileSync(path.join(cwd, ".agents", "mcp_config.json"), "{}", "utf8");
     assert.deepEqual(detectInstalledClients({ homeDir, cwd, env: {} }), ["gemini", "antigravity"]);
+  });
+});
+
+test("T3 Code Antigravity profile discovery, project-scope token guardrail, 0600 perms, and header preservation", () => {
+  withTempWorkspace(({ homeDir, cwd }) => {
+    const t3Root = path.join(homeDir, ".t3", "userdata");
+    const profileA = path.join(t3Root, "providers", "antigravity", "hash_a");
+    const profileB = path.join(t3Root, "providers", "antigravity", "hash_b");
+    const unrelatedDir = path.join(t3Root, "providers", "antigravity", "ignored_dir");
+    mkdirSync(path.join(profileA, "config"), { recursive: true });
+    mkdirSync(path.join(profileB, "antigravity-acp"), { recursive: true });
+    mkdirSync(unrelatedDir, { recursive: true });
+
+    const discoveredPaths = findT3AntigravityConfigPaths({ homeDir, env: {} });
+    assert.deepEqual(discoveredPaths, [
+      path.join(profileA, "config", "mcp_config.json"),
+      path.join(profileB, "config", "mcp_config.json"),
+    ]);
+    assert.deepEqual(detectInstalledClients({ homeDir, cwd, env: {} }), ["t3"]);
+
+    // Hard guardrail: project scope never carries Bearer credentials even if passed.
+    const projT3 = resolveClientTargets("t3", {
+      scope: "project",
+      homeDir,
+      cwd,
+      env: {},
+      bearerToken: "secret_should_never_leak",
+    });
+    assert.equal(projT3.length, 1);
+    assert.deepEqual(projT3[0].entry, { serverUrl: DEFAULT_MCP_URL });
+
+    const projAgy = resolveClientTarget("antigravity", {
+      scope: "project",
+      homeDir,
+      cwd,
+      env: {},
+      bearerToken: "secret_should_never_leak",
+    });
+    assert.deepEqual(projAgy.entry, { serverUrl: DEFAULT_MCP_URL });
+
+    // User-scoped T3 targets carry Bearer headers and write mode 0600 cleanly.
+    const token = "T3_SECRET_BEARER_" + "x".repeat(26);
+    writeFileSync(
+      discoveredPaths[0],
+      JSON.stringify({ mcpServers: { linear: { serverUrl: "https://mcp.linear.app/mcp" } } }),
+      "utf8",
+    );
+    mkdirSync(path.dirname(discoveredPaths[1]), { recursive: true });
+    writeFileSync(discoveredPaths[1], "{ malformed json", "utf8");
+
+    const targetsWithToken = resolveClientTargets("t3", {
+      scope: "user",
+      homeDir,
+      cwd,
+      env: {},
+      bearerToken: token,
+    });
+    assert.equal(targetsWithToken.length, 2);
+
+    const appliedFirst = applyClientConfig(targetsWithToken[0]);
+    assert.equal(appliedFirst.status, "updated");
+    assert.equal(appliedFirst.authMode, "bearer");
+    assert.equal(JSON.stringify(appliedFirst).includes(token), false);
+
+    if (process.platform !== "win32") {
+      assert.equal(statSync(discoveredPaths[0]).mode & 0o777, 0o600);
+    }
+
+    assert.deepEqual(JSON.parse(readFileSync(discoveredPaths[0], "utf8")), {
+      mcpServers: {
+        linear: { serverUrl: "https://mcp.linear.app/mcp" },
+        supabeast: {
+          serverUrl: DEFAULT_MCP_URL,
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      },
+    });
+
+    // Malformed JSON error never exposes Authorization headers in manualEntry.
+    const errSecond = applyClientConfig(targetsWithToken[1]);
+    assert.equal(errSecond.status, "error");
+    assert.equal(JSON.stringify(errSecond).includes(token), false);
+    assert.deepEqual(errSecond.manualEntry, { serverUrl: DEFAULT_MCP_URL });
+
+    // Inspect without token still treats Bearer-configured entry as configured and never leaks token.
+    const [unauthedTarget] = resolveClientTargets("t3", { scope: "user", homeDir, cwd, env: {} });
+    const inspected = inspectClientConfig(unauthedTarget);
+    assert.deepEqual(inspected, {
+      status: "configured",
+      configuredUrl: DEFAULT_MCP_URL,
+      authMode: "bearer",
+    });
+
+    // Re-applying without a new token (e.g. --local-only) preserves existing Authorization header.
+    const preserved = applyClientConfig(unauthedTarget);
+    assert.equal(preserved.status, "unchanged");
+    assert.equal(preserved.authMode, "bearer");
+    assert.equal(
+      JSON.parse(readFileSync(discoveredPaths[0], "utf8")).mcpServers.supabeast.headers.Authorization,
+      `Bearer ${token}`,
+    );
   });
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -121,6 +121,58 @@ test("runCli check subcommand reports remote health and local installation statu
       fetchImpl: async () => new Response("error", { status: 503 }),
     });
     assert.equal(failCode, 1);
+
+    // Check Bearer-configured T3 Code Antigravity profile without ever printing the token.
+    const t3ConfigDir = path.join(
+      homeDir,
+      ".t3",
+      "userdata",
+      "providers",
+      "antigravity",
+      "profile1",
+      "config",
+    );
+    mkdirSync(t3ConfigDir, { recursive: true });
+    const secretToken = "CHECK_SECRET_TOKEN_" + "z".repeat(24);
+    writeFileSync(
+      path.join(t3ConfigDir, "mcp_config.json"),
+      JSON.stringify({
+        mcpServers: {
+          supabeast: {
+            serverUrl: "https://app.supabeast.com/mcp",
+            headers: { Authorization: `Bearer ${secretToken}` },
+          },
+        },
+      }),
+      "utf8",
+    );
+    const t3JsonOut = makeStream();
+    const t3Code = await runCli(["check", "--json"], {
+      homeDir,
+      cwd,
+      env: {},
+      stdout: t3JsonOut.stream,
+      stderr: makeStream().stream,
+      fetchImpl: healthyFetch(),
+    });
+    assert.equal(t3Code, 0);
+    assert.equal(t3JsonOut.text().includes(secretToken), false);
+    const t3Parsed = JSON.parse(t3JsonOut.text());
+    const t3Client = t3Parsed.local.clients.find((c) => c.clientId === "t3" && c.scope === "user");
+    assert.equal(t3Client.configStatus, "configured");
+    assert.equal(t3Client.authMode, "bearer");
+
+    const t3TextOut = makeStream();
+    await runCli(["--check"], {
+      homeDir,
+      cwd,
+      env: {},
+      stdout: t3TextOut.stream,
+      stderr: makeStream().stream,
+      fetchImpl: healthyFetch(),
+    });
+    assert.equal(t3TextOut.text().includes(secretToken), false);
+    assert.match(t3TextOut.text(), /\[configured, bearer\] T3 Code \(Antigravity\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

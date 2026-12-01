@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CLIENT_LABELS, DEFAULT_MCP_URL, SUPPORTED_CLIENTS } from "./constants.mjs";
@@ -11,6 +11,42 @@ const SINGLE_QUOTED_RE = /^'([^']*)'\s*(#.*)?$/;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function deepEqualPlain(a, b) {
+  if (a === b) return true;
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => Object.hasOwn(b, key) && deepEqualPlain(a[key], b[key]));
+}
+
+function cloneEntry(entry) {
+  if (!isPlainObject(entry)) return entry;
+  return isPlainObject(entry.headers)
+    ? { ...entry, headers: { ...entry.headers } }
+    : { ...entry };
+}
+
+function entryHasBearerAuth(entry) {
+  return (
+    isPlainObject(entry) &&
+    isPlainObject(entry.headers) &&
+    typeof entry.headers.Authorization === "string" &&
+    /^Bearer\s+\S+$/i.test(entry.headers.Authorization)
+  );
+}
+
+function configHasBearerEntry(rawContent, rootKey) {
+  if (!rawContent || rawContent.trim() === "") return false;
+  try {
+    const parsed = JSON.parse(rawContent);
+    const entry = isPlainObject(parsed) && isPlainObject(parsed[rootKey]) ? parsed[rootKey].supabeast : null;
+    return entryHasBearerAuth(entry);
+  } catch {
+    return false;
+  }
 }
 
 function resolveEnvDir(envValue, fallbackParts, pathApi) {
@@ -46,8 +82,52 @@ function readOptionalUtf8(filePath) {
   return { existed: true, content: readFileSync(filePath, "utf8") };
 }
 
-/** Resolve config path, skill path, and entry builder for a coding agent client and scope. */
-export function resolveClientTarget(clientId, options = {}) {
+function buildAntigravityEntry(url, bearerToken, scope) {
+  // Hard guardrail: never emit Bearer credentials into repository/project-scoped configs.
+  const token = scope === "user" && typeof bearerToken === "string" ? bearerToken.trim() : "";
+  return token
+    ? { serverUrl: url, headers: { Authorization: `Bearer ${token}` } }
+    : { serverUrl: url };
+}
+
+/** Discover existing T3 Code Antigravity provider `mcp_config.json` paths on disk without fabricating profiles. */
+export function findT3AntigravityConfigPaths(options = {}) {
+  const { homeDir = os.homedir(), env = process.env, pathApi = path } = options;
+  const t3UserdataDir = resolveEnvDir(
+    env?.T3_USERDATA_DIR,
+    [homeDir, ".t3", "userdata"],
+    pathApi,
+  );
+  const antigravityDir = pathApi.join(t3UserdataDir, "providers", "antigravity");
+  if (!existsSync(antigravityDir)) {
+    return [];
+  }
+  let entries;
+  try {
+    entries = readdirSync(antigravityDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const profiles = entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+    .map((entry) => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const configPaths = [];
+  for (const profile of profiles) {
+    const profileDir = pathApi.join(antigravityDir, profile);
+    if (
+      existsSync(pathApi.join(profileDir, "config")) ||
+      existsSync(pathApi.join(profileDir, "antigravity-acp"))
+    ) {
+      configPaths.push(pathApi.join(profileDir, "config", "mcp_config.json"));
+    }
+  }
+  return configPaths;
+}
+
+/** Resolve all config targets and skill paths for a coding agent client (supports multi-profile T3 Code). */
+export function resolveClientTargets(clientId, options = {}) {
   const {
     scope = "user",
     homeDir = os.homedir(),
@@ -55,6 +135,7 @@ export function resolveClientTarget(clientId, options = {}) {
     env = process.env,
     pathApi = path,
     url = DEFAULT_MCP_URL,
+    bearerToken,
   } = options;
 
   if (!SUPPORTED_CLIENTS.includes(clientId)) {
@@ -69,104 +150,153 @@ export function resolveClientTarget(clientId, options = {}) {
   const xdgConfigHome = resolveEnvDir(env?.XDG_CONFIG_HOME, [homeDir, ".config"], pathApi);
 
   if (clientId === "claude") {
-    return {
-      clientId,
-      label: CLIENT_LABELS[clientId],
-      scope,
-      format: "json",
-      rootKey: "mcpServers",
-      urlKey: "url",
-      entry: { type: "http", url },
-      configPath: isProject
-        ? pathApi.join(cwd, ".mcp.json")
-        : pathApi.join(homeDir, ".claude.json"),
-      skillPath: isProject
-        ? pathApi.join(cwd, ".claude", "skills", "supabeast", "SKILL.md")
-        : pathApi.join(homeDir, ".claude", "skills", "supabeast", "SKILL.md"),
-    };
+    return [
+      {
+        clientId,
+        label: CLIENT_LABELS[clientId],
+        scope,
+        format: "json",
+        rootKey: "mcpServers",
+        urlKey: "url",
+        entry: { type: "http", url },
+        configPath: isProject
+          ? pathApi.join(cwd, ".mcp.json")
+          : pathApi.join(homeDir, ".claude.json"),
+        skillPath: isProject
+          ? pathApi.join(cwd, ".claude", "skills", "supabeast", "SKILL.md")
+          : pathApi.join(homeDir, ".claude", "skills", "supabeast", "SKILL.md"),
+      },
+    ];
   }
   if (clientId === "cursor") {
-    return {
-      clientId,
-      label: CLIENT_LABELS[clientId],
-      scope,
-      format: "json",
-      rootKey: "mcpServers",
-      urlKey: "url",
-      entry: { url },
-      configPath: isProject
-        ? pathApi.join(cwd, ".cursor", "mcp.json")
-        : pathApi.join(homeDir, ".cursor", "mcp.json"),
-      skillPath: isProject
-        ? pathApi.join(cwd, ".cursor", "skills", "supabeast", "SKILL.md")
-        : pathApi.join(homeDir, ".cursor", "skills", "supabeast", "SKILL.md"),
-    };
+    return [
+      {
+        clientId,
+        label: CLIENT_LABELS[clientId],
+        scope,
+        format: "json",
+        rootKey: "mcpServers",
+        urlKey: "url",
+        entry: { url },
+        configPath: isProject
+          ? pathApi.join(cwd, ".cursor", "mcp.json")
+          : pathApi.join(homeDir, ".cursor", "mcp.json"),
+        skillPath: isProject
+          ? pathApi.join(cwd, ".cursor", "skills", "supabeast", "SKILL.md")
+          : pathApi.join(homeDir, ".cursor", "skills", "supabeast", "SKILL.md"),
+      },
+    ];
   }
   if (clientId === "codex") {
-    return {
-      clientId,
-      label: CLIENT_LABELS[clientId],
-      scope,
-      format: "toml",
-      urlKey: "url",
-      entry: { url },
-      configPath: isProject
-        ? pathApi.join(cwd, ".codex", "config.toml")
-        : pathApi.join(codexHome, "config.toml"),
-      skillPath: isProject
-        ? pathApi.join(cwd, ".agents", "skills", "supabeast", "SKILL.md")
-        : pathApi.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md"),
-    };
+    return [
+      {
+        clientId,
+        label: CLIENT_LABELS[clientId],
+        scope,
+        format: "toml",
+        urlKey: "url",
+        entry: { url },
+        configPath: isProject
+          ? pathApi.join(cwd, ".codex", "config.toml")
+          : pathApi.join(codexHome, "config.toml"),
+        skillPath: isProject
+          ? pathApi.join(cwd, ".agents", "skills", "supabeast", "SKILL.md")
+          : pathApi.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md"),
+      },
+    ];
   }
   if (clientId === "gemini") {
-    return {
-      clientId,
-      label: CLIENT_LABELS[clientId],
-      scope,
-      format: "json",
-      rootKey: "mcpServers",
-      urlKey: "httpUrl",
-      entry: { httpUrl: url },
-      configPath: isProject
-        ? pathApi.join(cwd, ".gemini", "settings.json")
-        : pathApi.join(homeDir, ".gemini", "settings.json"),
-      skillPath: isProject
-        ? pathApi.join(cwd, ".gemini", "skills", "supabeast", "SKILL.md")
-        : pathApi.join(homeDir, ".gemini", "skills", "supabeast", "SKILL.md"),
-    };
+    return [
+      {
+        clientId,
+        label: CLIENT_LABELS[clientId],
+        scope,
+        format: "json",
+        rootKey: "mcpServers",
+        urlKey: "httpUrl",
+        entry: { httpUrl: url },
+        configPath: isProject
+          ? pathApi.join(cwd, ".gemini", "settings.json")
+          : pathApi.join(homeDir, ".gemini", "settings.json"),
+        skillPath: isProject
+          ? pathApi.join(cwd, ".gemini", "skills", "supabeast", "SKILL.md")
+          : pathApi.join(homeDir, ".gemini", "skills", "supabeast", "SKILL.md"),
+      },
+    ];
   }
   if (clientId === "antigravity") {
-    return {
+    return [
+      {
+        clientId,
+        label: CLIENT_LABELS[clientId],
+        scope,
+        format: "json",
+        rootKey: "mcpServers",
+        urlKey: "serverUrl",
+        supportsBearerHeader: !isProject,
+        entry: buildAntigravityEntry(url, bearerToken, scope),
+        configPath: isProject
+          ? pathApi.join(cwd, ".agents", "mcp_config.json")
+          : pathApi.join(homeDir, ".gemini", "config", "mcp_config.json"),
+        skillPath: isProject
+          ? pathApi.join(cwd, ".agents", "skills", "supabeast", "SKILL.md")
+          : pathApi.join(homeDir, ".gemini", "config", "skills", "supabeast", "SKILL.md"),
+      },
+    ];
+  }
+  if (clientId === "t3") {
+    if (isProject) {
+      return [
+        {
+          clientId,
+          label: CLIENT_LABELS[clientId],
+          scope,
+          format: "json",
+          rootKey: "mcpServers",
+          urlKey: "serverUrl",
+          supportsBearerHeader: false,
+          entry: { serverUrl: url },
+          configPath: pathApi.join(cwd, ".agents", "mcp_config.json"),
+          skillPath: pathApi.join(cwd, ".agents", "skills", "supabeast", "SKILL.md"),
+        },
+      ];
+    }
+    const t3SkillPath = pathApi.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md");
+    return findT3AntigravityConfigPaths({ homeDir, env, pathApi }).map((configPath) => ({
       clientId,
       label: CLIENT_LABELS[clientId],
       scope,
       format: "json",
       rootKey: "mcpServers",
       urlKey: "serverUrl",
-      entry: { serverUrl: url },
+      supportsBearerHeader: true,
+      entry: buildAntigravityEntry(url, bearerToken, scope),
+      configPath,
+      skillPath: t3SkillPath,
+    }));
+  }
+  return [
+    {
+      clientId,
+      label: CLIENT_LABELS[clientId],
+      scope,
+      format: "json",
+      rootKey: "mcp",
+      urlKey: "url",
+      entry: { type: "remote", url },
       configPath: isProject
-        ? pathApi.join(cwd, ".agents", "mcp_config.json")
-        : pathApi.join(homeDir, ".gemini", "config", "mcp_config.json"),
+        ? pathApi.join(cwd, "opencode.json")
+        : pathApi.join(xdgConfigHome, "opencode", "opencode.json"),
       skillPath: isProject
         ? pathApi.join(cwd, ".agents", "skills", "supabeast", "SKILL.md")
-        : pathApi.join(homeDir, ".gemini", "config", "skills", "supabeast", "SKILL.md"),
-    };
-  }
-  return {
-    clientId,
-    label: CLIENT_LABELS[clientId],
-    scope,
-    format: "json",
-    rootKey: "mcp",
-    urlKey: "url",
-    entry: { type: "remote", url },
-    configPath: isProject
-      ? pathApi.join(cwd, "opencode.json")
-      : pathApi.join(xdgConfigHome, "opencode", "opencode.json"),
-    skillPath: isProject
-      ? pathApi.join(cwd, ".agents", "skills", "supabeast", "SKILL.md")
-      : pathApi.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md"),
-  };
+        : pathApi.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md"),
+    },
+  ];
+}
+
+/** Resolve primary config path, skill path, and entry builder for a coding agent client and scope. */
+export function resolveClientTarget(clientId, options = {}) {
+  return resolveClientTargets(clientId, options)[0] ?? null;
 }
 
 /** Detect coding agent clients present on disk in user home or current workspace. */
@@ -208,6 +338,9 @@ export function detectInstalledClients(options = {}) {
   ) {
     detected.push("antigravity");
   }
+  if (findT3AntigravityConfigPaths({ homeDir, env, pathApi }).length > 0) {
+    detected.push("t3");
+  }
   if (
     existsSync(pathApi.join(xdgConfigHome, "opencode")) ||
     existsSync(pathApi.join(cwd, "opencode.json")) ||
@@ -219,7 +352,7 @@ export function detectInstalledClients(options = {}) {
 }
 
 /** Merge SupaBeast Remote MCP entry into a JSON config string without disturbing unrelated settings. */
-export function mergeJsonMcpConfig(rawText, rootKey, desiredEntry, existed = false) {
+export function mergeJsonMcpConfig(rawText, rootKey, desiredEntry, existed = false, options = {}) {
   let doc = {};
   if (existed && rawText.trim() !== "") {
     let parsed;
@@ -250,12 +383,15 @@ export function mergeJsonMcpConfig(rawText, rootKey, desiredEntry, existed = fal
 
   const existingSection = currentRoot ?? {};
   const existingEntry = existingSection.supabeast;
-  const desiredKeys = Object.keys(desiredEntry);
-  if (
+  const effectiveEntry =
+    options.preserveExistingHeaders &&
+    !Object.hasOwn(desiredEntry, "headers") &&
     isPlainObject(existingEntry) &&
-    Object.keys(existingEntry).length === desiredKeys.length &&
-    desiredKeys.every((key) => existingEntry[key] === desiredEntry[key])
-  ) {
+    isPlainObject(existingEntry.headers)
+      ? { ...desiredEntry, headers: { ...existingEntry.headers } }
+      : cloneEntry(desiredEntry);
+
+  if (isPlainObject(existingEntry) && deepEqualPlain(existingEntry, effectiveEntry)) {
     return { ok: true, action: "unchanged", content: rawText };
   }
 
@@ -264,7 +400,7 @@ export function mergeJsonMcpConfig(rawText, rootKey, desiredEntry, existed = fal
     ...doc,
     [rootKey]: {
       ...existingSection,
-      supabeast: { ...desiredEntry },
+      supabeast: effectiveEntry,
     },
   };
   const content = JSON.stringify(nextDoc, null, 2).replace(/\n/g, eol) + eol;
@@ -324,14 +460,20 @@ export function mergeCodexTomlConfig(rawText, url, existed = false) {
 
 /** Write or preview Remote MCP configuration for a resolved client target. */
 export function applyClientConfig(target, options = {}) {
-  const { dryRun = false, pathApi = path } = options;
+  const { dryRun = false, pathApi = path, platform = process.platform } = options;
   const { existed, content: rawText } = readOptionalUtf8(target.configPath);
+  const preserveExistingHeaders = Boolean(target.supportsBearerHeader && !target.entry.headers);
   const merged =
     target.format === "toml"
       ? mergeCodexTomlConfig(rawText, target.entry.url, existed)
-      : mergeJsonMcpConfig(rawText, target.rootKey, target.entry, existed);
+      : mergeJsonMcpConfig(rawText, target.rootKey, target.entry, existed, {
+          preserveExistingHeaders,
+        });
 
   if (!merged.ok) {
+    const safeManualEntry = isPlainObject(target.entry)
+      ? Object.fromEntries(Object.entries(target.entry).filter(([key]) => key !== "headers"))
+      : target.entry;
     return {
       clientId: target.clientId,
       label: target.label,
@@ -339,13 +481,27 @@ export function applyClientConfig(target, options = {}) {
       path: target.configPath,
       status: "error",
       reason: merged.reason,
-      manualEntry: target.entry,
+      manualEntry: safeManualEntry,
     };
   }
 
+  const hasBearerAuth =
+    target.format === "json" &&
+    (entryHasBearerAuth(target.entry) ||
+      (preserveExistingHeaders && configHasBearerEntry(merged.content, target.rootKey)));
+
   if (!dryRun && merged.action !== "unchanged") {
     mkdirSync(pathApi.dirname(target.configPath), { recursive: true });
-    writeFileSync(target.configPath, merged.content, "utf8");
+    writeFileSync(
+      target.configPath,
+      merged.content,
+      hasBearerAuth ? { encoding: "utf8", mode: 0o600 } : "utf8",
+    );
+    if (hasBearerAuth && platform !== "win32") {
+      chmodSync(target.configPath, 0o600);
+    }
+  } else if (!dryRun && hasBearerAuth && platform !== "win32" && existsSync(target.configPath)) {
+    chmodSync(target.configPath, 0o600);
   }
 
   return {
@@ -354,6 +510,7 @@ export function applyClientConfig(target, options = {}) {
     scope: target.scope,
     path: target.configPath,
     status: dryRun && merged.action !== "unchanged" ? `would_${merged.action}` : merged.action,
+    authMode: hasBearerAuth ? "bearer" : "oauth",
   };
 }
 
@@ -361,46 +518,53 @@ export function applyClientConfig(target, options = {}) {
 export function inspectClientConfig(target) {
   const { existed, content } = readOptionalUtf8(target.configPath);
   if (!existed) {
-    return { status: "missing", configuredUrl: null };
+    return { status: "missing", configuredUrl: null, authMode: "oauth" };
   }
   if (target.format === "toml") {
     const lines = content.split(/\r?\n/);
     const headerIdx = lines.findIndex((line) => CODEX_HEADER_RE.test(line));
-    if (headerIdx === -1) return { status: "missing", configuredUrl: null };
+    if (headerIdx === -1) return { status: "missing", configuredUrl: null, authMode: "oauth" };
     for (let i = headerIdx + 1; i < lines.length; i++) {
       if (TOML_SECTION_RE.test(lines[i])) break;
       const keyMatch = TOML_URL_KEY_RE.exec(lines[i]);
       if (!keyMatch) continue;
       const parsed = extractTomlString(keyMatch[2]);
-      if (!parsed) return { status: "invalid", configuredUrl: null };
+      if (!parsed) return { status: "invalid", configuredUrl: null, authMode: "oauth" };
       return {
         status: parsed.value === target.entry.url ? "configured" : "outdated",
         configuredUrl: parsed.value,
+        authMode: "oauth",
       };
     }
-    return { status: "missing", configuredUrl: null };
+    return { status: "missing", configuredUrl: null, authMode: "oauth" };
   }
 
-  if (content.trim() === "") return { status: "missing", configuredUrl: null };
+  if (content.trim() === "") return { status: "missing", configuredUrl: null, authMode: "oauth" };
   let parsed;
   try {
     parsed = JSON.parse(content);
   } catch {
-    return { status: "invalid", configuredUrl: null };
+    return { status: "invalid", configuredUrl: null, authMode: "oauth" };
   }
-  if (!isPlainObject(parsed)) return { status: "invalid", configuredUrl: null };
+  if (!isPlainObject(parsed)) return { status: "invalid", configuredUrl: null, authMode: "oauth" };
   const entry = isPlainObject(parsed[target.rootKey]) ? parsed[target.rootKey].supabeast : null;
-  if (!isPlainObject(entry)) return { status: "missing", configuredUrl: null };
+  if (!isPlainObject(entry)) return { status: "missing", configuredUrl: null, authMode: "oauth" };
   const configuredUrl = (() => {
     const urlKey = target.urlKey ?? "url";
     if (typeof entry[urlKey] === "string") return entry[urlKey];
     return typeof entry.url === "string" ? entry.url : null;
   })();
+  const hasBearerHeader = entryHasBearerAuth(entry);
+  const authMode = hasBearerHeader ? "bearer" : "oauth";
   const desiredKeys = Object.keys(target.entry);
+  const compareKeys =
+    target.supportsBearerHeader && !Object.hasOwn(target.entry, "headers") && hasBearerHeader
+      ? Object.keys(entry).filter((key) => key !== "headers")
+      : Object.keys(entry);
   const matches =
-    Object.keys(entry).length === desiredKeys.length &&
-    desiredKeys.every((key) => entry[key] === target.entry[key]);
-  return { status: matches ? "configured" : "outdated", configuredUrl };
+    compareKeys.length === desiredKeys.length &&
+    desiredKeys.every((key) => deepEqualPlain(entry[key], target.entry[key]));
+  return { status: matches ? "configured" : "outdated", configuredUrl, authMode };
 }
 
 /** Render manual Remote MCP setup snippet strings for any client (plus T3 Code). */
@@ -412,6 +576,19 @@ export function renderManualSnippets(mcpUrl = DEFAULT_MCP_URL) {
     gemini: `gemini mcp add --transport http supabeast ${mcpUrl}`,
     antigravity: JSON.stringify({ mcpServers: { supabeast: { serverUrl: mcpUrl } } }, null, 2),
     opencode: JSON.stringify({ mcp: { supabeast: { type: "remote", url: mcpUrl } } }, null, 2),
-    t3: mcpUrl,
+    t3: JSON.stringify(
+      {
+        mcpServers: {
+          supabeast: {
+            serverUrl: mcpUrl,
+            headers: {
+              Authorization: "Bearer YOUR_CONNECTION_TOKEN",
+            },
+          },
+        },
+      },
+      null,
+      2,
+    ),
   };
 }

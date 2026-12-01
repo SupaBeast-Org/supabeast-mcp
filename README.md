@@ -41,7 +41,7 @@ npx supabeast logout             # Revoke and clear local CLI session
 | `--root <path>` | Optional subdirectory path inside the linked GitHub repo |
 | `--skip-github` | Skip optional GitHub repository linking during `init` |
 | `-y, --yes` | Accept detected local defaults without extra confirmation prompts |
-| `--client claude,cursor,codex,gemini,antigravity,opencode` | Target specific clients (or `all`) |
+| `--client claude,cursor,codex,gemini,antigravity,t3,opencode` | Target specific clients (or `all`) |
 | `--scope project` | Write project-local config instead of user home |
 | `--skill-only` | Install only `SKILL.md` |
 | `--mcp-only` | Configure only Remote MCP |
@@ -81,7 +81,7 @@ Or `npx @supabeast/mcp --client gemini` to update `~/.gemini/settings.json` (`ht
 
 ### Antigravity
 
-Add `supabeast` under `mcpServers` in `~/.gemini/config/mcp_config.json` (or `.agents/mcp_config.json`) with `{ "serverUrl": "https://app.supabeast.com/mcp" }`, or run `npx @supabeast/mcp --client antigravity`. ([Guide](./docs/clients/antigravity.md))
+Run `npx @supabeast/mcp --client antigravity` (mints a 30-day read-only revocable Bearer token into `~/.gemini/config/mcp_config.json`), or add `{ "serverUrl": "https://app.supabeast.com/mcp" }` and authenticate in **Antigravity App → Customizations → Installed → MCP Servers**. ([Guide](./docs/clients/antigravity.md))
 
 ### OpenCode
 
@@ -89,7 +89,7 @@ Add `supabeast` under `mcp` in `opencode.json` (`{ "type": "remote", "url": "htt
 
 ### T3 Code
 
-Add Remote MCP server `https://app.supabeast.com/mcp` in T3 Code and complete OAuth sign-in in your browser. ([Guide](./docs/clients/t3-code.md))
+Run `npx @supabeast/mcp` (or `npx @supabeast/mcp --client t3`) to auto-detect T3 Code's Antigravity profile(s), provision a 30-day read-only revocable Bearer token into `~/.t3/userdata/providers/antigravity/<profile>/config/mcp_config.json`, and install `~/.agents/skills/supabeast/SKILL.md`. Or generate a connection token on [SupaBeast Connections](https://app.supabeast.com/connections). ([Guide](./docs/clients/t3-code.md))
 
 ## What the Read-Only Toolset Gives Your Agent
 

@@ -57,6 +57,8 @@ function createMockCloudServer() {
     tokens: new Map(),
     revokedTokens: [],
     enableMcpCalls: [],
+    mcpTokenCalls: [],
+    mintedMcpTokens: [],
     githubStartCalls: 0,
     githubSelectCalls: [],
     supabaseSelectCalls: [],
@@ -66,6 +68,7 @@ function createMockCloudServer() {
   };
 
   let flowCounter = 0;
+  let mcpTokenCounter = 0;
 
   async function readJson(req) {
     const chunks = [];
@@ -303,6 +306,33 @@ function createMockCloudServer() {
         sendJson(res, 200, {
           environment_id: body.environment_id,
           mcp_enabled: true,
+          mcp_endpoint: `${base}/mcp`,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/mcp/token") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        const body = await readJson(req);
+        const envObj = state.environments.find((e) => e.id === body.environment_id);
+        if (!envObj || !envObj.mcp_enabled) {
+          sendJson(res, 403, { error: "Choose an enabled environment." });
+          return;
+        }
+        state.mcpTokenCalls.push(body);
+        const rawTok = `mbtok_${++mcpTokenCounter}_${"k".repeat(43)}`.slice(0, 43);
+        state.mintedMcpTokens.push(rawTok);
+        const base = `http://127.0.0.1:${server.address().port}`;
+        sendJson(res, 201, {
+          grant_id: `grant_${mcpTokenCounter}`,
+          token: rawTok,
+          token_type: "Bearer",
+          scope: "findings:read",
+          client_name: body.client_name ?? "Coding agent",
+          environment_id: body.environment_id,
+          expires_in: 2_592_000,
+          expires_at: Date.now() + 2_592_000_000,
           mcp_endpoint: `${base}/mcp`,
         });
         return;
@@ -1214,6 +1244,222 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
         assert.match(streams.getOut(), /acme-org\/web-app \(branch: main\)/);
       } finally {
         mock.state.onGithubSelect = null;
+      }
+    }
+
+    // 19. Auto-detected T3 Code & Antigravity receive minted 30-day Bearer headers with 0600 perms, project scope omits tokens, and --local-only preserves them
+    {
+      const isolatedHome = makeTempDir("sb-t3-home-");
+      const isolatedCwd = makeTempDir("sb-t3-cwd-");
+      const credDir = path.join(isolatedHome, ".config", "supabeast");
+      const isolatedEnv = { XDG_CONFIG_HOME: path.join(isolatedHome, ".config") };
+      try {
+        saveCredential(
+          origin,
+          {
+            token: [...mock.state.tokens.keys()][0],
+            expiresAt: Date.now() + 3_600_000,
+            user: { id: "usr_1", github_login: "alice" },
+            workspace: { id: "ws_1", name: "Acme", role: "owner", plan: "free" },
+          },
+          { homeDir: isolatedHome, env: isolatedEnv },
+        );
+
+        const t3Prof1Dir = path.join(
+          isolatedHome,
+          ".t3",
+          "userdata",
+          "providers",
+          "antigravity",
+          "hash_one",
+          "config",
+        );
+        const t3Prof2Acp = path.join(
+          isolatedHome,
+          ".t3",
+          "userdata",
+          "providers",
+          "antigravity",
+          "hash_two",
+          "antigravity-acp",
+        );
+        const agyDir = path.join(isolatedHome, ".gemini", "config");
+        mkdirSync(t3Prof1Dir, { recursive: true });
+        mkdirSync(t3Prof2Acp, { recursive: true });
+        mkdirSync(agyDir, { recursive: true });
+        writeFileSync(
+          path.join(t3Prof1Dir, "mcp_config.json"),
+          JSON.stringify({
+            mcpServers: {
+              "linear-supabeast": {
+                serverUrl: "https://mcp.linear.app/mcp",
+                headers: { Authorization: "Bearer lin_existing" },
+              },
+            },
+          }),
+          "utf8",
+        );
+
+        mock.state.environments[0].mcp_enabled = true;
+        mock.state.mcpTokenCalls = [];
+        mock.state.mintedMcpTokens = [];
+
+        const streams = captureStreams();
+        const code = await runCli(
+          ["init", "--setup", "--yes", "--skip-github", "--url", mcpUrl],
+          {
+            cwd: isolatedCwd,
+            homeDir: isolatedHome,
+            env: isolatedEnv,
+            platform: "darwin",
+            hostname: "devbox",
+            stdout: streams.stdout,
+            stderr: streams.stderr,
+            pollIntervalMs: 10,
+            timeoutMs: 5_000,
+            openBrowserImpl: openAndFollow,
+            isInteractiveImpl: () => false,
+          },
+        );
+        assert.equal(code, 0, streams.getErr());
+
+        assert.deepEqual(mock.state.mcpTokenCalls, [
+          {
+            environment_id: "env_1",
+            client_name: "Antigravity (devbox)",
+            replace_existing: true,
+          },
+          {
+            environment_id: "env_1",
+            client_name: "T3 Code (Antigravity) (devbox)",
+            replace_existing: true,
+          },
+        ]);
+
+        const [agyTok, t3Tok] = mock.state.mintedMcpTokens;
+        assert.ok(agyTok && t3Tok && agyTok !== t3Tok);
+
+        // Zero token leakage in stdout or stderr
+        assert.equal(streams.getOut().includes(agyTok), false);
+        assert.equal(streams.getOut().includes(t3Tok), false);
+        assert.equal(streams.getErr().includes(agyTok), false);
+        assert.equal(streams.getErr().includes(t3Tok), false);
+        assert.match(streams.getOut(), /30-day Bearer token configured/);
+        assert.match(streams.getOut(), /Start a new thread\/chat/);
+
+        const agyCfgPath = path.join(agyDir, "mcp_config.json");
+        const t3Cfg1Path = path.join(t3Prof1Dir, "mcp_config.json");
+        const t3Cfg2Path = path.join(
+          isolatedHome,
+          ".t3",
+          "userdata",
+          "providers",
+          "antigravity",
+          "hash_two",
+          "config",
+          "mcp_config.json",
+        );
+
+        assert.deepEqual(JSON.parse(readFileSync(agyCfgPath, "utf8")), {
+          mcpServers: {
+            supabeast: {
+              serverUrl: mcpUrl,
+              headers: { Authorization: `Bearer ${agyTok}` },
+            },
+          },
+        });
+        assert.deepEqual(JSON.parse(readFileSync(t3Cfg1Path, "utf8")), {
+          mcpServers: {
+            "linear-supabeast": {
+              serverUrl: "https://mcp.linear.app/mcp",
+              headers: { Authorization: "Bearer lin_existing" },
+            },
+            supabeast: {
+              serverUrl: mcpUrl,
+              headers: { Authorization: `Bearer ${t3Tok}` },
+            },
+          },
+        });
+        assert.deepEqual(JSON.parse(readFileSync(t3Cfg2Path, "utf8")), {
+          mcpServers: {
+            supabeast: {
+              serverUrl: mcpUrl,
+              headers: { Authorization: `Bearer ${t3Tok}` },
+            },
+          },
+        });
+        if (process.platform !== "win32") {
+          assert.equal(statSync(agyCfgPath).mode & 0o777, 0o600);
+          assert.equal(statSync(t3Cfg1Path).mode & 0o777, 0o600);
+          assert.equal(statSync(t3Cfg2Path).mode & 0o777, 0o600);
+        }
+
+        // Project scope never requests /api/cli/mcp/token and never writes headers
+        mock.state.mcpTokenCalls = [];
+        const projStreams = captureStreams();
+        const projCode = await runCli(
+          [
+            "init",
+            "--setup",
+            "--yes",
+            "--skip-github",
+            "--client",
+            "t3",
+            "--scope",
+            "project",
+            "--url",
+            mcpUrl,
+          ],
+          {
+            cwd: isolatedCwd,
+            homeDir: isolatedHome,
+            env: isolatedEnv,
+            platform: "darwin",
+            hostname: "devbox",
+            stdout: projStreams.stdout,
+            stderr: projStreams.stderr,
+            pollIntervalMs: 10,
+            timeoutMs: 5_000,
+            openBrowserImpl: openAndFollow,
+            isInteractiveImpl: () => false,
+          },
+        );
+        assert.equal(projCode, 0, projStreams.getErr());
+        assert.equal(mock.state.mcpTokenCalls.length, 0);
+        assert.deepEqual(
+          JSON.parse(readFileSync(path.join(isolatedCwd, ".agents", "mcp_config.json"), "utf8")),
+          { mcpServers: { supabeast: { serverUrl: mcpUrl } } },
+        );
+
+        // --local-only preserves existing Bearer headers and never prints them in --json output
+        const localStreams = captureStreams();
+        const localCode = await runCli(
+          ["--client", "t3,antigravity", "--local-only", "--json", "--url", mcpUrl],
+          {
+            cwd: isolatedCwd,
+            homeDir: isolatedHome,
+            env: isolatedEnv,
+            platform: "darwin",
+            stdout: localStreams.stdout,
+            stderr: localStreams.stderr,
+          },
+        );
+        assert.equal(localCode, 0, localStreams.getErr());
+        assert.equal(mock.state.mcpTokenCalls.length, 0);
+        assert.equal(localStreams.getOut().includes(agyTok), false);
+        assert.equal(localStreams.getOut().includes(t3Tok), false);
+        assert.equal(
+          JSON.parse(readFileSync(t3Cfg1Path, "utf8")).mcpServers.supabeast.headers.Authorization,
+          `Bearer ${t3Tok}`,
+        );
+        assert.equal(
+          JSON.parse(readFileSync(agyCfgPath, "utf8")).mcpServers.supabeast.headers.Authorization,
+          `Bearer ${agyTok}`,
+        );
+      } finally {
+        void credDir;
+        rmSync(isolatedHome, { recursive: true, force: true });
+        rmSync(isolatedCwd, { recursive: true, force: true });
       }
     }
   } finally {
