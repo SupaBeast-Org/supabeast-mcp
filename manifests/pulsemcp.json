@@ -2,7 +2,7 @@
   "name": "SupaBeast",
   "slug": "supabeast",
   "short_description": "Read-only production PostgreSQL performance brain and before/after speedup verifier for Supabase coding agents.",
-  "homepage_url": "https://supabeast.dev",
+  "homepage_url": "https://supabeast.com",
   "source_code_url": "https://github.com/SupaBeast-Org/supabeast-mcp",
   "documentation_url": "https://github.com/SupaBeast-Org/supabeast-mcp#readme",
   "security_faq_url": "https://github.com/SupaBeast-Org/supabeast-mcp/blob/main/SECURITY.md",

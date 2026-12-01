@@ -2,7 +2,7 @@
   "name": "supabeast",
   "display_name": "SupaBeast",
   "description": "Read-only Supabase PostgreSQL hotspots, table/RLS context, PL/pgSQL RPC tracing, generic EXPLAIN, and verified before/after speedups.",
-  "homepage": "https://supabeast.dev",
+  "homepage": "https://supabeast.com",
   "repository": "https://github.com/SupaBeast-Org/supabeast-mcp",
   "license": "MIT",
   "transport": "streamable-http",
