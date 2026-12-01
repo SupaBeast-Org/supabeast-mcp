@@ -1,6 +1,6 @@
 name: SupaBeast
 description: Free read-only production PostgreSQL performance diagnosis and verified speedup tracking for Supabase apps.
-homepage: https://supabeast.dev
+homepage: https://supabeast.com
 repository: https://github.com/SupaBeast-Org/supabeast-mcp
 license: MIT
 remote:

@@ -63,14 +63,17 @@ test("SKILL.md teaches the complete read-only workflow and exact MCP tool names"
 
 test("all MCP directory manifests are valid and consistent", () => {
   const server = readJson("manifests/server.json");
+  assert.equal(server.websiteUrl, "https://supabeast.com");
   assert.equal(server.remotes[0].url, DEFAULT_MCP_URL);
   assert.equal(server.repository.url, "https://github.com/SupaBeast-Org/supabeast-mcp");
 
   const cursor = readJson("manifests/cursor-mcp.json");
+  assert.equal(cursor.homepage, "https://supabeast.com");
   assert.equal(cursor.url, DEFAULT_MCP_URL);
   assert.equal(cursor.install_deeplink, buildCursorDeeplink(DEFAULT_MCP_URL));
 
   const pulse = readJson("manifests/pulsemcp.json");
+  assert.equal(pulse.homepage_url, "https://supabeast.com");
   assert.equal(pulse.remote_url, DEFAULT_MCP_URL);
   assert.equal(pulse.license, "MIT");
 
@@ -82,8 +85,21 @@ test("all MCP directory manifests are valid and consistent", () => {
   assert.deepEqual(opencode.mcp.supabeast, { type: "remote", url: DEFAULT_MCP_URL });
 
   const smithery = readFileSync(path.join(repoRoot, "manifests", "smithery.yaml"), "utf8");
+  assert.ok(smithery.includes("homepage: https://supabeast.com"));
   assert.ok(smithery.includes(`url: ${DEFAULT_MCP_URL}`));
   assert.ok(smithery.includes("license: MIT"));
+
+  for (const manifestFile of [
+    "manifests/server.json",
+    "manifests/cursor-mcp.json",
+    "manifests/pulsemcp.json",
+    "manifests/glama.json",
+    "manifests/opencode.json",
+    "manifests/smithery.yaml",
+  ]) {
+    const raw = readFileSync(path.join(repoRoot, manifestFile), "utf8");
+    assert.ok(!raw.includes("supabeast.dev"), `Unexpected supabeast.dev in ${manifestFile}`);
+  }
 });
 
 test("IP boundary audit passes on repo and catches leaked internal patterns", () => {
