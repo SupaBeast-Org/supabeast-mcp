@@ -539,16 +539,18 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
       return { launched: true };
     };
 
-    // 1. `login` with loopback callback
+    // 1. `login` with auto-opened browser on desktop host
     {
       const streams = captureStreams();
       const code = await runCli(["login", "--url", mcpUrl, "--json"], {
         cwd,
         homeDir,
         env,
+        platform: "darwin",
         stdout: streams.stdout,
         stderr: streams.stderr,
         pollIntervalMs: 10,
+        timeoutMs: 5_000,
         openBrowserImpl: openAndFollow,
       });
       assert.equal(code, 0, streams.getErr());
@@ -565,9 +567,11 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
         cwd,
         homeDir,
         env,
+        platform: "darwin",
         stdout: streams.stdout,
         stderr: streams.stderr,
         pollIntervalMs: 10,
+        timeoutMs: 5_000,
         openBrowserImpl: openAndFollow,
       });
       assert.equal(code, 0, streams.getErr());
@@ -599,9 +603,11 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
           cwd,
           homeDir,
           env,
+          platform: "darwin",
           stdout: streams.stdout,
           stderr: streams.stderr,
           pollIntervalMs: 10,
+          timeoutMs: 5_000,
           openBrowserImpl: openAndFollow,
         },
       );
@@ -928,9 +934,11 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
         cwd,
         homeDir,
         env,
+        platform: "darwin",
         stdout: streams.stdout,
         stderr: streams.stderr,
         pollIntervalMs: 10,
+        timeoutMs: 5_000,
         fetchImpl: flakyFetch,
         openBrowserImpl: openAndFollow,
       });
@@ -958,6 +966,46 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
         streams.getErr(),
         /CLI authentication at .* failed \(HTTP 401.*Confirm .* has CLI onboarding deployed/,
       );
+    }
+
+    // 15. Headless Linux without DISPLAY/WAYLAND_DISPLAY skips browser launch, prints notice + URL, and polls cleanly
+    {
+      clearCredential(origin, { env, homeDir });
+      const streams = captureStreams();
+      const openCalls = [];
+      const flowCountBefore = mock.state.flows.size;
+      const pending = runCli(["login", "--url", mcpUrl], {
+        cwd,
+        homeDir,
+        env: { ...env },
+        platform: "linux",
+        stdin: new PassThrough(),
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+        pollIntervalMs: 10,
+        timeoutMs: 5_000,
+        openBrowserImpl: async (url) => {
+          openCalls.push(url);
+          return { launched: true };
+        },
+      });
+
+      const deadline = Date.now() + 2_000;
+      let createdFlowId = null;
+      while (Date.now() < deadline && !createdFlowId) {
+        if (mock.state.flows.size > flowCountBefore) {
+          createdFlowId = [...mock.state.flows.keys()].at(-1);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.ok(createdFlowId);
+      await fetch(`${origin}/mock-approve?flow_id=${createdFlowId}`);
+      const code = await pending;
+      assert.equal(code, 0, streams.getErr());
+      assert.equal(openCalls.length, 0);
+      assert.match(streams.getOut(), /Headless or remote environment detected/);
+      assert.match(streams.getOut(), /mock-approve\?flow_id=/);
     }
   } finally {
     await mock.close();
