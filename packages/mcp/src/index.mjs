@@ -1297,7 +1297,11 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
 
     return hasErrors ? 1 : 0;
   } catch (error) {
-    if (error && typeof error === "object" && error.code === "ECANCELLED") {
+    if (
+      error &&
+      typeof error === "object" &&
+      (error.code === "ECANCELLED" || error.code === "ABORT_ERR")
+    ) {
       stderr.write("Cancelled.\n");
       return 130;
     }

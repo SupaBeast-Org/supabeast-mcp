@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -6,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   clearCredential,
   loadCredential,
@@ -59,6 +61,7 @@ function createMockCloudServer() {
     supabaseSelectCalls: [],
     connectedProject: null,
     environments: [],
+    pollIntervalMs: 10,
   };
 
   let flowCounter = 0;
@@ -127,7 +130,7 @@ function createMockCloudServer() {
           flow_id: flowId,
           auth_url: `${base}/mock-approve?flow_id=${flowId}`,
           expires_in: 600,
-          poll_interval_ms: 10,
+          poll_interval_ms: state.pollIntervalMs,
         });
         return;
       }
@@ -207,7 +210,7 @@ function createMockCloudServer() {
           flow_id: flowId,
           auth_url: `${base}/mock-approve?flow_id=${flowId}`,
           expires_in: 600,
-          poll_interval_ms: 10,
+          poll_interval_ms: state.pollIntervalMs,
         });
         return;
       }
@@ -1006,6 +1009,73 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
       assert.equal(openCalls.length, 0);
       assert.match(streams.getOut(), /Headless or remote environment detected/);
       assert.match(streams.getOut(), /mock-approve\?flow_id=/);
+    }
+
+    // 16. Real CLI subprocess keeps event loop alive during poll sleep (no unsettled top-level await warning)
+    {
+      clearCredential(origin, { env, homeDir });
+      mock.state.pollIntervalMs = 40;
+      const wrapperBin = fileURLToPath(
+        new URL("../packages/cli/bin/cli.mjs", import.meta.url),
+      );
+      const flowCountBefore = mock.state.flows.size;
+      const child = spawn(
+        process.execPath,
+        [wrapperBin, "login", "--no-browser", "--url", mcpUrl, "--json"],
+        {
+          cwd,
+          env: {
+            ...process.env,
+            HOME: homeDir,
+            USERPROFILE: homeDir,
+            XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let childStdout = "";
+      let childStderr = "";
+      child.stdout.on("data", (chunk) => {
+        childStdout += chunk.toString("utf8");
+      });
+      child.stderr.on("data", (chunk) => {
+        childStderr += chunk.toString("utf8");
+      });
+
+      const exitPromise = new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (code) => resolve(code));
+      });
+
+      try {
+        const deadline = Date.now() + 3_000;
+        let createdFlowId = null;
+        while (Date.now() < deadline && !createdFlowId) {
+          if (mock.state.flows.size > flowCountBefore) {
+            createdFlowId = [...mock.state.flows.keys()].at(-1);
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.ok(createdFlowId, "Expected CLI subprocess to initiate auth flow");
+
+        // Let the subprocess traverse multiple 40ms poll sleep ticks with zero other ref'd handles.
+        await new Promise((r) => setTimeout(r, 150));
+        await fetch(`${origin}/mock-approve?flow_id=${createdFlowId}`);
+
+        const exitCode = await exitPromise;
+        assert.equal(exitCode, 0, childStderr);
+        assert.doesNotMatch(childStderr, /unsettled top-level await/i);
+        const parsed = JSON.parse(childStdout);
+        assert.equal(parsed.ok, true);
+        assert.equal(parsed.user.github_login, "alice");
+        assert.ok(loadCredential(origin, { env, homeDir }));
+      } finally {
+        mock.state.pollIntervalMs = 10;
+        if (child.exitCode === null) {
+          child.kill("SIGKILL");
+        }
+      }
     }
   } finally {
     await mock.close();
