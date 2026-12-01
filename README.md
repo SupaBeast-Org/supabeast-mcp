@@ -38,7 +38,6 @@ npx supabeast logout             # Revoke and clear local CLI session
 | `--project <ref>` | Select Supabase project ref (or name) non-interactively |
 | `--repo <owner/repo>` | Link a specific GitHub repository (`owner/repo`) |
 | `--branch <name>` | Deployed Git branch running against your connected database |
-| `--fix-branch <name>` | Trunk/integration branch where fix PRs should be opened |
 | `--root <path>` | Optional subdirectory path inside the linked GitHub repo |
 | `--skip-github` | Skip optional GitHub repository linking during `init` |
 | `-y, --yes` | Accept detected local defaults without extra confirmation prompts |

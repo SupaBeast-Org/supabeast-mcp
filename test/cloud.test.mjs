@@ -1139,7 +1139,7 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
       assert.equal(Object.hasOwn(mock.state.githubSelectCalls[0], "root"), false);
       assert.match(streams.getOut(), /acme-org\/web-app \(branch: main\)/);
 
-      // Verify `status` still renders split `deployed:` + `fix PRs ->` when `--fix-branch` is explicitly set
+      // Verify `status` renders concise read-only `branch: main` (no `fix PRs` copy) even if `--fix-branch` was set
       const flagStreams = captureStreams();
       const flagCode = await runCli(
         ["connect", "github", "--open", "--branch", "main", "--fix-branch", "staging", "--url", mcpUrl],
@@ -1166,7 +1166,8 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
         stderr: statusStreams.stderr,
       });
       assert.equal(statusCode, 0, statusStreams.getErr());
-      assert.match(statusStreams.getOut(), /acme-org\/web-app \(deployed: main, fix PRs -> staging\)/);
+      assert.match(statusStreams.getOut(), /acme-org\/web-app \(branch: main\)/);
+      assert.doesNotMatch(statusStreams.getOut(), /fix PRs/);
     }
 
     // 18. Interactive `connect github` retries typo branch in-place without restarting browser OAuth

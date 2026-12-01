@@ -71,7 +71,6 @@ Options:
       --project <ref>   Supabase project ref (or name) to connect
       --repo <slug>     GitHub repository (owner/repo) to link
       --branch <name>   Deployed Git branch running against your connected database (default: repo default)
-      --fix-branch <n>  Trunk/integration branch where fix PRs should be opened (default: analysis branch)
       --root <path>     Optional subdirectory path inside a monorepo (default: repo root)
       --skip-github     Skip optional GitHub App repository connection during init
   -y, --yes             Accept detected defaults without extra confirmation prompts
@@ -349,12 +348,8 @@ function formatCheckText(remote, local, cred) {
 function formatGitHubSummary(gh) {
   if (!gh?.repository) return "";
   const branch = gh.branch ?? "main";
-  const fixBranch = gh.fix_branch;
   const root = gh.root;
   const rootNote = root ? `, root: ${root}` : "";
-  if (fixBranch && fixBranch !== branch) {
-    return `${gh.repository} (deployed: ${branch}, fix PRs -> ${fixBranch}${rootNote})`;
-  }
   return `${gh.repository} (branch: ${branch}${rootNote})`;
 }
 
