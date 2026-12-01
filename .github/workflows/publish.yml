@@ -19,13 +19,13 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
+      - name: Upgrade npm for staged publishing
+        run: npm install -g npm@latest
       - run: npm install --no-audit --no-fund
       - run: npm run check
-      - name: Publish @supabeast/mcp with OIDC provenance
+      - name: Stage @supabeast/mcp via OIDC Trusted Publishing
         working-directory: packages/mcp
-        run: npm publish --provenance --access public
-      - name: Wait for registry propagation
-        run: sleep 10
-      - name: Publish supabeast wrapper with OIDC provenance
+        run: npm stage publish
+      - name: Stage supabeast wrapper via OIDC Trusted Publishing
         working-directory: packages/cli
-        run: npm publish --provenance --access public
+        run: npm stage publish
