@@ -1,7 +1,7 @@
 {
   "name": "@supabeast/mcp",
   "version": "0.2.0",
-  "description": "Configure the read-only SupaBeast Remote MCP and companion coding-agent skill for Claude Code, Cursor, Codex, Gemini CLI, Antigravity, and OpenCode.",
+  "description": "Configure the read-only SupaBeast Remote MCP and companion coding-agent skill for Claude Code, Cursor, Codex, Gemini CLI, Antigravity, T3 Code, and OpenCode.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/SupaBeast-Org/supabeast-mcp#readme",
@@ -25,6 +25,7 @@
     "codex",
     "gemini-cli",
     "antigravity",
+    "t3-code",
     "opencode",
     "supabeast"
   ],
