@@ -2,9 +2,19 @@ name: Publish npm packages
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - "packages/mcp/package.json"
+      - "packages/cli/package.json"
+      - "packages/mcp/src/constants.mjs"
     tags:
       - "v*"
   workflow_dispatch:
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -19,13 +29,52 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
+      - name: Check release version and npm registry state
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./packages/mcp/package.json').version")"
+          CLI_VERSION="$(node -p "require('./packages/cli/package.json').version")"
+          if [ "$VERSION" != "$CLI_VERSION" ]; then
+            echo "Version mismatch: @supabeast/mcp=$VERSION vs supabeast=$CLI_VERSION" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v${VERSION}" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package version v${VERSION}" >&2
+            exit 1
+          fi
+
+          PUBLISHED_MCP="$(npm view "@supabeast/mcp@${VERSION}" version 2>/dev/null || true)"
+          PUBLISHED_CLI="$(npm view "supabeast@${VERSION}" version 2>/dev/null || true)"
+          STAGE_MCP=$([ "$PUBLISHED_MCP" != "$VERSION" ] && echo "true" || echo "false")
+          STAGE_CLI=$([ "$PUBLISHED_CLI" != "$VERSION" ] && echo "true" || echo "false")
+          if [ "$STAGE_MCP" = "true" ] || [ "$STAGE_CLI" = "true" ]; then
+            NEEDS_STAGE="true"
+          else
+            NEEDS_STAGE="false"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "stage_mcp=$STAGE_MCP" >> "$GITHUB_OUTPUT"
+          echo "stage_cli=$STAGE_CLI" >> "$GITHUB_OUTPUT"
+          echo "needs_stage=$NEEDS_STAGE" >> "$GITHUB_OUTPUT"
+
+          if [ "$NEEDS_STAGE" = "false" ]; then
+            echo "@supabeast/mcp@${VERSION} and supabeast@${VERSION} are already published on npm; skipping stage."
+          fi
       - name: Upgrade npm for staged publishing
+        if: steps.release.outputs.needs_stage == 'true'
         run: npm install -g npm@latest
-      - run: npm install --no-audit --no-fund
-      - run: npm run check
+      - if: steps.release.outputs.needs_stage == 'true'
+        run: npm install --no-audit --no-fund
+      - if: steps.release.outputs.needs_stage == 'true'
+        run: npm run check
       - name: Stage @supabeast/mcp via OIDC Trusted Publishing
+        if: steps.release.outputs.stage_mcp == 'true'
         working-directory: packages/mcp
         run: npm stage publish
       - name: Stage supabeast wrapper via OIDC Trusted Publishing
+        if: steps.release.outputs.stage_cli == 'true'
         working-directory: packages/cli
         run: npm stage publish

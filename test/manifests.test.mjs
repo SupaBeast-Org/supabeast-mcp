@@ -119,3 +119,18 @@ test("IP boundary audit passes on repo and catches leaked internal patterns", ()
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test("publish workflow stages npm packages automatically on main version bumps and release tags", () => {
+  const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "publish.yml"), "utf8");
+  assert.match(workflow, /branches:\s*\n\s*- main/);
+  assert.match(workflow, /"packages\/mcp\/package\.json"/);
+  assert.match(workflow, /"packages\/cli\/package\.json"/);
+  assert.match(workflow, /"packages\/mcp\/src\/constants\.mjs"/);
+  assert.match(workflow, /tags:\s*\n\s*- "v\*"/);
+  assert.ok(workflow.includes("workflow_dispatch:"));
+  assert.ok(workflow.includes("npm view"));
+  assert.ok(workflow.includes("GITHUB_REF_TYPE"));
+  assert.ok(workflow.includes("npm stage publish"));
+  assert.ok(workflow.includes("packages/mcp"));
+  assert.ok(workflow.includes("packages/cli"));
+});
