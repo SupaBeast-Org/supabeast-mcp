@@ -70,9 +70,9 @@ Options:
       --no-browser      Print authorization URL instead of launching a browser window
       --project <ref>   Supabase project ref (or name) to connect
       --repo <slug>     GitHub repository (owner/repo) to link
-      --branch <name>   Git branch for static code/migration analysis
-      --fix-branch <n>  Target branch for generated fix PRs
-      --root <path>     Subdirectory path inside the linked repository
+      --branch <name>   Deployed Git branch running against your connected database (default: repo default)
+      --fix-branch <n>  Trunk/integration branch where fix PRs should be opened (default: analysis branch)
+      --root <path>     Optional subdirectory path inside a monorepo (default: repo root)
       --skip-github     Skip optional GitHub App repository connection during init
   -y, --yes             Accept detected defaults without extra confirmation prompts
       --skill-only      Install only SKILL.md without editing MCP config files
@@ -346,6 +346,18 @@ function formatCheckText(remote, local, cred) {
   return lines.join("\n") + "\n";
 }
 
+function formatGitHubSummary(gh) {
+  if (!gh?.repository) return "";
+  const branch = gh.branch ?? "main";
+  const fixBranch = gh.fix_branch;
+  const root = gh.root;
+  const rootNote = root ? `, root: ${root}` : "";
+  if (fixBranch && fixBranch !== branch) {
+    return `${gh.repository} (deployed: ${branch}, fix PRs -> ${fixBranch}${rootNote})`;
+  }
+  return `${gh.repository} (branch: ${branch}${rootNote})`;
+}
+
 function formatInitText(result) {
   const lines = [
     `SupaBeast Remote MCP Setup (${result.dryRun ? "dry run" : "configured"})`,
@@ -362,9 +374,7 @@ function formatInitText(result) {
       `  Supabase: ${result.cloud.supabase.project_name} (${result.cloud.supabase.project_ref}) — Remote MCP: ${result.cloud.supabase.mcp_enabled ? "enabled" : "disabled"}`,
     );
     if (result.cloud.github?.repository) {
-      lines.push(
-        `  GitHub:   ${result.cloud.github.repository} (branch: ${result.cloud.github.branch})`,
-      );
+      lines.push(`  GitHub:   ${formatGitHubSummary(result.cloud.github)}`);
     } else {
       lines.push("  GitHub:   skipped (link later with `npx supabeast connect github`)");
     }
@@ -758,7 +768,15 @@ async function pickGitHubRepository(repositories, ctx, args) {
   return repositories.find((item) => String(item.id) === selectedId) ?? repositories[0];
 }
 
-async function connectGitHubStep(ctx, token, reviewProjectId, args, log) {
+function normalizeRootInput(raw) {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed || trimmed === "." || trimmed === "/") return "";
+  return trimmed;
+}
+
+const RETRYABLE_GITHUB_SELECT_STATUSES = new Set([400, 404, 422]);
+
+async function connectGitHubStep(ctx, token, reviewProjectId, args, log, existingRepo = null) {
   if (!reviewProjectId) {
     throw Error(
       "No connected Supabase project environment found. Connect Supabase first with `npx supabeast connect supabase`.",
@@ -779,34 +797,121 @@ async function connectGitHubStep(ctx, token, reviewProjectId, args, log) {
   const repositories = flow.data?.repositories ?? [];
   const selected = await pickGitHubRepository(repositories, ctx, args);
 
-  let branch = args.branch ?? ctx.local.gitBranch ?? selected.default_branch ?? "main";
-  if (ctx.interactive && !args.yes && !args.branch) {
-    branch = await ctx.prompter.input("Analysis branch", branch);
+  const sameExistingRepo =
+    Boolean(existingRepo?.repository) &&
+    existingRepo.repository.toLowerCase() === selected.full_name?.toLowerCase();
+  const hadCustomExistingFix =
+    sameExistingRepo &&
+    Boolean(existingRepo?.fix_branch) &&
+    existingRepo.fix_branch !== existingRepo.branch;
+
+  let branch =
+    args.branch ??
+    (sameExistingRepo ? existingRepo.branch : null) ??
+    selected.default_branch ??
+    "main";
+  let fixBranch =
+    args.fixBranch ??
+    (sameExistingRepo ? existingRepo.fix_branch : null) ??
+    branch;
+  let root =
+    args.root ??
+    (sameExistingRepo ? existingRepo.root : "") ??
+    "";
+
+  const interactiveBranchSetup = Boolean(ctx.interactive && !args.yes);
+  const needsBranchPrompt =
+    interactiveBranchSetup && (!args.branch || !args.fixBranch || args.root === null);
+  if (needsBranchPrompt) {
+    log(
+      `\nConfigure branches for ${selected.full_name}:\n` +
+        `  - Deployed branch: the branch running against your connected database so findings match live queries and schema (usually ${selected.default_branch ?? "main"}).\n` +
+        "  - Fix PR branch: the trunk/integration branch where fix PRs should be opened (e.g. staging or develop if PRs merge there before releasing to production).\n",
+    );
   }
 
-  const selectRes = await cliRequest({
-    appOrigin: ctx.appOrigin,
-    path: "/api/cli/github/select",
-    method: "POST",
-    token,
-    fetchImpl: ctx.fetchImpl,
-    body: {
-      flow_id: flow.flowId,
-      code_verifier: flow.verifier,
-      repository_id: selected.id,
-      branch,
-      ...(args.fixBranch ? { fix_branch: args.fixBranch } : {}),
-      ...(args.root ? { root: args.root } : {}),
-    },
-  });
-  if (!selectRes.ok || !selectRes.data) {
-    throw Error(selectRes.data?.error || `Failed to link GitHub repository (${selectRes.status})`);
+  const maxAttempts = interactiveBranchSetup ? 3 : 1;
+  let retrying = false;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (interactiveBranchSetup) {
+      if (!args.branch || retrying) {
+        const enteredBranch = await ctx.prompter.input(
+          "Branch deployed to your connected database",
+          branch,
+        );
+        branch = enteredBranch.trim() || branch;
+      }
+      if (!args.fixBranch || retrying) {
+        const defaultFix = retrying || hadCustomExistingFix ? fixBranch : branch;
+        const fixHint =
+          branch === "staging"
+            ? `press Enter for ${branch}`
+            : `e.g. staging, or press Enter for ${branch}`;
+        const enteredFix = await ctx.prompter.input(
+          `Branch where fix PRs should be opened (${fixHint})`,
+          defaultFix,
+        );
+        fixBranch = enteredFix.trim() || defaultFix;
+      }
+      if (args.root === null || retrying) {
+        const enteredRoot = await ctx.prompter.input(
+          "Repository subdirectory (optional, press Enter for repo root)",
+          root,
+        );
+        root = normalizeRootInput(enteredRoot);
+      }
+    } else {
+      root = normalizeRootInput(root);
+    }
+
+    const selectRes = await cliRequest({
+      appOrigin: ctx.appOrigin,
+      path: "/api/cli/github/select",
+      method: "POST",
+      token,
+      fetchImpl: ctx.fetchImpl,
+      body: {
+        flow_id: flow.flowId,
+        code_verifier: flow.verifier,
+        repository_id: selected.id,
+        branch,
+        ...(fixBranch ? { fix_branch: fixBranch } : {}),
+        ...(root ? { root } : sameExistingRepo && existingRepo?.root ? { root: "" } : {}),
+      },
+    });
+    if (selectRes.ok && selectRes.data) {
+      return {
+        review_project_id: targetReviewProjectId,
+        ...selectRes.data,
+      };
+    }
+
+    if (
+      interactiveBranchSetup &&
+      attempt + 1 < maxAttempts &&
+      RETRYABLE_GITHUB_SELECT_STATUSES.has(selectRes.status)
+    ) {
+      log(
+        selectRes.data?.error ||
+          `GitHub could not verify those branch settings (${selectRes.status}).`,
+      );
+      const shouldRetry = await ctx.prompter.confirm(
+        "Try different branch or subdirectory settings?",
+        true,
+      );
+      if (shouldRetry) {
+        retrying = true;
+        continue;
+      }
+    }
+
+    throw Error(
+      selectRes.data?.error || `Failed to link GitHub repository (${selectRes.status})`,
+    );
   }
 
-  return {
-    review_project_id: targetReviewProjectId,
-    ...selectRes.data,
-  };
+  throw Error("Failed to link GitHub repository.");
 }
 
 function findPreferredEnvironment(statusData, args, local) {
@@ -854,9 +959,7 @@ function renderStatusLines(appOrigin, mcpUrl, statusData, local) {
     for (const envObj of envs) {
       const mcp = envObj.mcp_enabled ? "MCP enabled" : "MCP disabled";
       const pg = envObj.postgres_version ? `PG ${envObj.postgres_version}` : "PG unknown";
-      const repo = envObj.repository
-        ? `${envObj.repository}@${envObj.branch ?? "main"}`
-        : "GitHub not linked";
+      const repo = envObj.repository ? formatGitHubSummary(envObj) : "GitHub not linked";
       lines.push(`  - ${envObj.project_name ?? envObj.name} (${envObj.project_ref}) — ${pg}, ${mcp}, ${repo}`);
     }
   }
@@ -1102,21 +1205,28 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
       }
 
       const envMatch = findPreferredEnvironment(statusData, opts, local);
+      const existingRepo = envMatch?.repository
+        ? {
+            repository: envMatch.repository,
+            branch: envMatch.branch ?? "main",
+            fix_branch: envMatch.fix_branch ?? null,
+            root: envMatch.root ?? "",
+          }
+        : null;
       const githubResult = await connectGitHubStep(
         ctx,
         auth.token,
         envMatch?.review_project_id,
         opts,
         log,
+        existingRepo,
       );
       if (opts.json) {
         stdout.write(
           `${JSON.stringify({ ok: true, command: "connect", target, ...githubResult }, null, 2)}\n`,
         );
       } else {
-        log(
-          `Linked GitHub repository ${githubResult.repository} (branch: ${githubResult.branch}) to review project.`,
-        );
+        log(`Linked GitHub repository ${formatGitHubSummary(githubResult)} to review project.`);
       }
       return 0;
     }
@@ -1201,12 +1311,13 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
           supabaseResult.review_project_id,
           opts,
           log,
+          existingRepo,
         );
       } else if (existingRepo && (!interactive || opts.yes)) {
         githubResult = existingRepo;
       } else if (interactive) {
         const repoPrompt = existingRepo
-          ? `Change linked GitHub repository (currently ${existingRepo.repository}@${existingRepo.branch})?`
+          ? `Change linked GitHub repository (currently ${formatGitHubSummary(existingRepo)})?`
           : "Link a GitHub repository now for static code and migration analysis? (optional)";
         const shouldLink = await ctx.prompter.confirm(
           repoPrompt,
@@ -1219,6 +1330,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
             supabaseResult.review_project_id,
             opts,
             log,
+            existingRepo,
           );
         } else {
           githubResult = existingRepo ?? { skipped: true };

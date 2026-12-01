@@ -57,6 +57,7 @@ function createMockCloudServer() {
     tokens: new Map(),
     revokedTokens: [],
     enableMcpCalls: [],
+    githubStartCalls: 0,
     githubSelectCalls: [],
     supabaseSelectCalls: [],
     connectedProject: null,
@@ -311,6 +312,7 @@ function createMockCloudServer() {
         const authed = requireAuth(req, res);
         if (!authed) return;
         const body = await readJson(req);
+        state.githubStartCalls++;
         const flowId = `flow_gh_${++flowCounter}`;
         state.flows.set(flowId, {
           kind: "github",
@@ -367,6 +369,10 @@ function createMockCloudServer() {
         if (!flow || pkceChallenge(body.code_verifier) !== flow.challenge) {
           sendJson(res, 403, { error: "PKCE mismatch" });
           return;
+        }
+        if (typeof state.onGithubSelect === "function") {
+          const custom = state.onGithubSelect(res, body);
+          if (custom) return;
         }
         state.githubSelectCalls.push(body);
         const repoName = Number(body.repository_id) === 101 ? "acme-org/web-app" : "acme-org/other";
@@ -1077,6 +1083,124 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
         if (child.exitCode === null) {
           child.kill("SIGKILL");
         }
+      }
+    }
+
+    // 17. Interactive `init` guides deployed branch vs fix PR branch (and status prints both)
+    {
+      mock.state.environments[0].repository = null;
+      mock.state.environments[0].branch = null;
+      mock.state.environments[0].fix_branch = null;
+      mock.state.environments[0].root = null;
+      mock.state.environments[0].mcp_enabled = true;
+      mock.state.githubSelectCalls = [];
+
+      const streams = captureStreams();
+      const confirmAnswers = [true, true, true]; // keep Supabase -> link GitHub -> link local repo
+      const inputAnswers = [
+        (def) => def, // accept default "main" even though local .git/HEAD is "staging"
+        () => "staging", // fix PR target / trunk branch
+        () => "", // repo root
+      ];
+      const code = await runCli(
+        ["init", "--open", "--client", "cursor", "--scope", "project", "--url", mcpUrl],
+        {
+          cwd,
+          homeDir,
+          env,
+          platform: "darwin",
+          stdout: streams.stdout,
+          stderr: streams.stderr,
+          pollIntervalMs: 10,
+          timeoutMs: 5_000,
+          openBrowserImpl: openAndFollow,
+          isInteractiveImpl: () => true,
+          createPrompterImpl: () => ({
+            confirm: async () => confirmAnswers.shift() ?? false,
+            input: async (_q, def) => (inputAnswers.shift() ?? ((d) => d))(def),
+            select: async (_q, items) => items[0].value,
+          }),
+        },
+      );
+      assert.equal(code, 0, streams.getErr());
+      assert.match(streams.getOut(), /Deployed branch: the branch running against your connected database/);
+      assert.match(streams.getOut(), /Fix PR branch: the trunk\/integration branch where fix PRs should be opened/);
+      assert.deepEqual(mock.state.githubSelectCalls, [
+        {
+          flow_id: mock.state.githubSelectCalls[0]?.flow_id,
+          code_verifier: mock.state.githubSelectCalls[0]?.code_verifier,
+          repository_id: 101,
+          branch: "main",
+          fix_branch: "staging",
+        },
+      ]);
+      assert.equal(Object.hasOwn(mock.state.githubSelectCalls[0], "root"), false);
+      assert.match(streams.getOut(), /acme-org\/web-app \(deployed: main, fix PRs -> staging\)/);
+
+      const statusStreams = captureStreams();
+      const statusCode = await runCli(["status", "--url", mcpUrl], {
+        cwd,
+        homeDir,
+        env,
+        stdout: statusStreams.stdout,
+        stderr: statusStreams.stderr,
+      });
+      assert.equal(statusCode, 0, statusStreams.getErr());
+      assert.match(statusStreams.getOut(), /acme-org\/web-app \(deployed: main, fix PRs -> staging\)/);
+    }
+
+    // 18. Interactive `connect github` retries typo branch in-place without restarting browser OAuth
+    {
+      mock.state.githubStartCalls = 0;
+      mock.state.githubSelectCalls = [];
+      let selectAttempt = 0;
+      mock.state.onGithubSelect = (res, body) => {
+        selectAttempt++;
+        if (selectAttempt === 1) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: `Branch "${body.branch}" was not found on GitHub.` }));
+          return true;
+        }
+        return false;
+      };
+
+      const streams = captureStreams();
+      const confirmAnswers = [true, true]; // accept local repo -> retry on 400
+      const inputAnswers = [
+        "typo-branch",
+        "staging",
+        "",
+        "main",
+        "staging",
+        "",
+      ];
+      try {
+        const code = await runCli(["connect", "github", "--open", "--url", mcpUrl], {
+          cwd,
+          homeDir,
+          env,
+          platform: "darwin",
+          stdout: streams.stdout,
+          stderr: streams.stderr,
+          pollIntervalMs: 10,
+          timeoutMs: 5_000,
+          openBrowserImpl: openAndFollow,
+          isInteractiveImpl: () => true,
+          createPrompterImpl: () => ({
+            confirm: async () => confirmAnswers.shift() ?? false,
+            input: async () => inputAnswers.shift() ?? "",
+            select: async (_q, items) => items[0].value,
+          }),
+        });
+        assert.equal(code, 0, streams.getErr());
+        assert.equal(mock.state.githubStartCalls, 1);
+        assert.equal(mock.state.githubSelectCalls.length, 1);
+        assert.equal(mock.state.githubSelectCalls[0].branch, "main");
+        assert.equal(mock.state.githubSelectCalls[0].fix_branch, "staging");
+        assert.match(streams.getOut(), /Branch "typo-branch" was not found on GitHub\./);
+        assert.match(streams.getOut(), /acme-org\/web-app \(deployed: main, fix PRs -> staging\)/);
+      } finally {
+        mock.state.onGithubSelect = null;
       }
     }
   } finally {

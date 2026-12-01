@@ -37,9 +37,9 @@ npx supabeast logout             # Revoke and clear local CLI session
 | `--no-browser` | Print portable authorization URLs without launching a browser |
 | `--project <ref>` | Select Supabase project ref (or name) non-interactively |
 | `--repo <owner/repo>` | Link a specific GitHub repository (`owner/repo`) |
-| `--branch <name>` | Override detected git branch for analysis |
-| `--fix-branch <name>` | Set target branch for generated fix PRs |
-| `--root <path>` | Subdirectory path inside the linked GitHub repo |
+| `--branch <name>` | Deployed Git branch running against your connected database |
+| `--fix-branch <name>` | Trunk/integration branch where fix PRs should be opened |
+| `--root <path>` | Optional subdirectory path inside the linked GitHub repo |
 | `--skip-github` | Skip optional GitHub repository linking during `init` |
 | `-y, --yes` | Accept detected local defaults without extra confirmation prompts |
 | `--client claude,cursor,codex,opencode` | Target specific clients (or `all`) |
