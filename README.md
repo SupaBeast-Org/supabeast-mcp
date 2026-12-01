@@ -8,7 +8,7 @@ Remote MCP endpoint: **`https://app.supabeast.com/mcp`**
 
 ## Quick Start (Recommended)
 
-Run one command to configure detected coding agents and install the companion `SKILL.md`:
+Run one command from your project directory to sign in, connect your Supabase project (auto-enabling Remote MCP), optionally link GitHub, configure detected coding agents, and install the companion `SKILL.md`:
 
 ```bash
 npx @supabeast/mcp
@@ -16,21 +16,36 @@ npx @supabeast/mcp
 npx supabeast init
 ```
 
-Verify live OAuth discovery and your local client configs at any time:
+Manage your cloud connection or inspect local setup at any time:
 
 ```bash
-npx @supabeast/mcp --check
+npx supabeast login              # Authenticate CLI via browser PKCE
+npx supabeast connect supabase   # Authorize Supabase & enable Remote MCP
+npx supabeast connect github     # Link a GitHub repository & branch
+npx supabeast status             # Show workspace, Supabase, and environment state
+npx supabeast --check            # Verify live OAuth discovery and local client configs
+npx supabeast logout             # Revoke and clear local CLI session
 ```
 
 ### Useful Options
 
 | Flag | Description |
 | --- | --- |
+| `--setup` | Force interactive/cloud setup even in non-TTY scripts |
+| `--local-only` | Configure local coding agents and `SKILL.md` only (skip cloud setup) |
+| `--no-browser` | Print authorization URLs without opening a browser automatically |
+| `--project <ref>` | Select Supabase project ref (or name) non-interactively |
+| `--repo <owner/repo>` | Link a specific GitHub repository (`owner/repo`) |
+| `--branch <name>` | Override detected git branch for analysis |
+| `--fix-branch <name>` | Set target branch for generated fix PRs |
+| `--root <path>` | Subdirectory path inside the linked GitHub repo |
+| `--skip-github` | Skip optional GitHub repository linking during `init` |
+| `-y, --yes` | Accept detected local defaults without extra confirmation prompts |
 | `--client claude,cursor,codex,opencode` | Target specific clients (or `all`) |
 | `--scope project` | Write project-local config instead of user home |
 | `--skill-only` | Install only `SKILL.md` |
 | `--mcp-only` | Configure only Remote MCP |
-| `--dry-run` | Preview changes without touching files |
+| `--dry-run` | Preview local changes without touching files |
 | `--check` | Verify Remote MCP discovery and local setup |
 | `--json` | Emit JSON output |
 

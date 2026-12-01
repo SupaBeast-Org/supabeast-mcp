@@ -73,4 +73,4 @@ After the post-deploy observation window accumulates samples:
 
 ## Setup If Not Connected
 
-If SupaBeast MCP tools are unavailable in this session, run `npx @supabeast/mcp` (or `npx supabeast init`), connect your Supabase project at `https://app.supabeast.com`, and complete the browser OAuth sign-in prompt from your coding agent.
+If SupaBeast MCP tools are unavailable in this session, run `npx @supabeast/mcp` (or `npx supabeast init`) in your terminal to sign in via browser PKCE, connect your Supabase project (and automatically enable Remote MCP), optionally link your GitHub repository, and configure your coding agent. Check your setup anytime with `npx supabeast status` or `npx supabeast --check`.
