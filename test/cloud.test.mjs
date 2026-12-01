@@ -1,0 +1,711 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import {
+  clearCredential,
+  loadCredential,
+  resolveCredentialsPath,
+  saveCredential,
+} from "../packages/mcp/src/credentials.mjs";
+import {
+  DEFAULT_MCP_URL,
+  parseCliArgs,
+  resolveAppOrigin,
+  runCli,
+} from "../packages/mcp/src/index.mjs";
+import { detectLocalProject, parseGitHubRemote } from "../packages/mcp/src/local-project.mjs";
+
+function makeTempDir(prefix) {
+  return mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function captureStreams() {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  let out = "";
+  let err = "";
+  stdout.on("data", (chunk) => {
+    out += chunk.toString("utf8");
+  });
+  stderr.on("data", (chunk) => {
+    err += chunk.toString("utf8");
+  });
+  return {
+    stdout,
+    stderr,
+    getOut: () => out,
+    getErr: () => err,
+  };
+}
+
+function pkceChallenge(verifier) {
+  return createHash("sha256").update(verifier).digest("base64url");
+}
+
+function createMockCloudServer() {
+  const state = {
+    flows: new Map(),
+    tokens: new Map(),
+    revokedTokens: [],
+    enableMcpCalls: [],
+    githubSelectCalls: [],
+    supabaseSelectCalls: [],
+    connectedProject: null,
+    environments: [],
+  };
+
+  let flowCounter = 0;
+
+  async function readJson(req) {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const text = Buffer.concat(chunks).toString("utf8");
+    return text ? JSON.parse(text) : {};
+  }
+
+  function sendJson(res, status, payload) {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(payload));
+  }
+
+  function requireAuth(req, res) {
+    const auth = req.headers.authorization ?? "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    const session = state.tokens.get(token);
+    if (!session) {
+      sendJson(res, 401, { error: "CLI session expired or revoked." });
+      return null;
+    }
+    return { token, session };
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url ?? "/", `http://${req.headers.host}`);
+      const pathname = reqUrl.pathname;
+
+      if (req.method === "GET" && pathname === "/mock-approve") {
+        const flowId = reqUrl.searchParams.get("flow_id") ?? "";
+        const flow = state.flows.get(flowId);
+        if (!flow) {
+          sendJson(res, 404, { error: "Unknown flow" });
+          return;
+        }
+        flow.ready = true;
+        if (flow.redirectUri && flow.state) {
+          const target = new URL(flow.redirectUri);
+          target.searchParams.set("status", "ok");
+          target.searchParams.set("flow", flowId);
+          target.searchParams.set("state", flow.state);
+          res.writeHead(302, { Location: target.toString() });
+          res.end();
+          return;
+        }
+        sendJson(res, 200, { ok: true, flow_id: flowId });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/auth/start") {
+        const body = await readJson(req);
+        const flowId = `flow_login_${++flowCounter}`;
+        state.flows.set(flowId, {
+          kind: "login",
+          challenge: body.challenge,
+          redirectUri: body.redirect_uri ?? null,
+          state: body.state ?? null,
+          ready: false,
+        });
+        const base = `http://127.0.0.1:${server.address().port}`;
+        sendJson(res, 201, {
+          flow_id: flowId,
+          auth_url: `${base}/mock-approve?flow_id=${flowId}`,
+          expires_in: 600,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/auth/poll") {
+        const body = await readJson(req);
+        const flow = state.flows.get(body.flow_id);
+        if (!flow || flow.kind !== "login") {
+          sendJson(res, 404, { status: "expired", error: "Expired" });
+          return;
+        }
+        if (pkceChallenge(body.code_verifier) !== flow.challenge) {
+          sendJson(res, 403, { status: "forbidden", error: "PKCE mismatch" });
+          return;
+        }
+        if (!flow.ready) {
+          sendJson(res, 200, { status: "pending" });
+          return;
+        }
+        const token = `sbcli_test_${flowCounter}`;
+        const user = { id: "usr_1", github_login: "alice" };
+        const workspace = { id: "ws_1", name: "Acme", role: "owner", plan: "free" };
+        state.tokens.set(token, { user, workspace });
+        sendJson(res, 200, {
+          status: "ready",
+          token,
+          expires_in: 3600,
+          user,
+          workspace,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/auth/logout") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        state.tokens.delete(authed.token);
+        state.revokedTokens.push(authed.token);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/cli/status") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        const base = `http://127.0.0.1:${server.address().port}`;
+        sendJson(res, 200, {
+          user: authed.session.user,
+          workspace: authed.session.workspace,
+          workspaces: [authed.session.workspace],
+          connection: state.connectedProject ?? { connected: false },
+          environments: state.environments,
+          github_app_configured: true,
+          mcp_endpoint: `${base}/mcp`,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/supabase/start") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        const body = await readJson(req);
+        const flowId = `flow_sb_${++flowCounter}`;
+        state.flows.set(flowId, {
+          kind: "supabase",
+          challenge: body.challenge,
+          redirectUri: body.redirect_uri ?? null,
+          state: body.state ?? null,
+          ready: false,
+        });
+        const base = `http://127.0.0.1:${server.address().port}`;
+        sendJson(res, 201, {
+          flow_id: flowId,
+          auth_url: `${base}/mock-approve?flow_id=${flowId}`,
+          expires_in: 600,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/supabase/projects") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        const body = await readJson(req);
+        const flow = state.flows.get(body.flow_id);
+        if (!flow || flow.kind !== "supabase") {
+          sendJson(res, 404, { status: "expired", error: "Expired" });
+          return;
+        }
+        if (pkceChallenge(body.code_verifier) !== flow.challenge) {
+          sendJson(res, 403, { status: "forbidden", error: "PKCE mismatch" });
+          return;
+        }
+        if (!flow.ready) {
+          sendJson(res, 200, { status: "pending" });
+          return;
+        }
+        sendJson(res, 200, {
+          status: "ready",
+          projects: [
+            { ref: "abcdefghijklmnopqrst", name: "Acme Prod", organization_id: "org_1" },
+            { ref: "zyxwvutsrqponmlkjihg", name: "Other DB", organization_id: "org_1" },
+          ],
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/supabase/select") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        const body = await readJson(req);
+        const flow = state.flows.get(body.flow_id);
+        if (!flow || pkceChallenge(body.code_verifier) !== flow.challenge) {
+          sendJson(res, 403, { error: "PKCE mismatch" });
+          return;
+        }
+        state.supabaseSelectCalls.push(body);
+        const name = body.project_ref === "abcdefghijklmnopqrst" ? "Acme Prod" : "Other DB";
+        const envObj = {
+          id: "env_1",
+          review_project_id: "rp_1",
+          name: "production",
+          project_name: name,
+          project_ref: body.project_ref,
+          postgres_version: "17.6",
+          mcp_enabled: Boolean(body.enable_mcp),
+          repository: null,
+          branch: null,
+          fix_branch: null,
+          root: null,
+          github_status: "unconfigured",
+        };
+        state.connectedProject = {
+          connected: true,
+          needs_reconnect: false,
+          project_ref: body.project_ref,
+          project_name: name,
+        };
+        state.environments = [envObj];
+        const base = `http://127.0.0.1:${server.address().port}`;
+        sendJson(res, 200, {
+          connected: true,
+          project_ref: body.project_ref,
+          project_name: name,
+          environment_id: "env_1",
+          review_project_id: "rp_1",
+          postgres_version: "17.6",
+          mcp_enabled: Boolean(body.enable_mcp),
+          mcp_endpoint: `${base}/mcp`,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/mcp/enable") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        const body = await readJson(req);
+        state.enableMcpCalls.push(body);
+        for (const envObj of state.environments) {
+          if (envObj.id === body.environment_id) {
+            envObj.mcp_enabled = true;
+          }
+        }
+        const base = `http://127.0.0.1:${server.address().port}`;
+        sendJson(res, 200, {
+          environment_id: body.environment_id,
+          mcp_enabled: true,
+          mcp_endpoint: `${base}/mcp`,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/github/start") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        const body = await readJson(req);
+        const flowId = `flow_gh_${++flowCounter}`;
+        state.flows.set(flowId, {
+          kind: "github",
+          reviewProjectId: body.review_project_id,
+          challenge: body.challenge,
+          redirectUri: body.redirect_uri ?? null,
+          state: body.state ?? null,
+          ready: false,
+        });
+        const base = `http://127.0.0.1:${server.address().port}`;
+        sendJson(res, 201, {
+          flow_id: flowId,
+          auth_url: `${base}/mock-approve?flow_id=${flowId}`,
+          review_project_id: body.review_project_id,
+          expires_in: 600,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/github/repositories") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        const body = await readJson(req);
+        const flow = state.flows.get(body.flow_id);
+        if (!flow || flow.kind !== "github") {
+          sendJson(res, 404, { status: "expired", error: "Expired" });
+          return;
+        }
+        if (pkceChallenge(body.code_verifier) !== flow.challenge) {
+          sendJson(res, 403, { status: "forbidden", error: "PKCE mismatch" });
+          return;
+        }
+        if (!flow.ready) {
+          sendJson(res, 200, { status: "pending" });
+          return;
+        }
+        sendJson(res, 200, {
+          status: "ready",
+          review_project_id: flow.reviewProjectId,
+          repositories: [
+            { id: 101, full_name: "acme-org/web-app", default_branch: "main" },
+            { id: 202, full_name: "acme-org/other", default_branch: "main" },
+          ],
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cli/github/select") {
+        const authed = requireAuth(req, res);
+        if (!authed) return;
+        const body = await readJson(req);
+        const flow = state.flows.get(body.flow_id);
+        if (!flow || pkceChallenge(body.code_verifier) !== flow.challenge) {
+          sendJson(res, 403, { error: "PKCE mismatch" });
+          return;
+        }
+        state.githubSelectCalls.push(body);
+        const repoName = Number(body.repository_id) === 101 ? "acme-org/web-app" : "acme-org/other";
+        if (state.environments[0]) {
+          state.environments[0].repository = repoName;
+          state.environments[0].branch = body.branch ?? "main";
+          state.environments[0].fix_branch = body.fix_branch ?? null;
+          state.environments[0].root = body.root ?? null;
+          state.environments[0].github_status = "connected";
+        }
+        sendJson(res, 200, {
+          connected: true,
+          review_project_id: flow.reviewProjectId,
+          repository: repoName,
+          branch: body.branch ?? "main",
+          fix_branch: body.fix_branch ?? null,
+          root: body.root ?? null,
+          verified_sha: "abc123def",
+        });
+        return;
+      }
+
+      sendJson(res, 404, { error: "Not found" });
+    } catch (error) {
+      sendJson(res, 500, { error: String(error) });
+    }
+  });
+
+  return {
+    server,
+    state,
+    async listen() {
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address();
+      return {
+        origin: `http://127.0.0.1:${port}`,
+        mcpUrl: `http://127.0.0.1:${port}/mcp`,
+      };
+    },
+    async close() {
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+test("resolveAppOrigin extracts web origin cleanly", () => {
+  assert.equal(resolveAppOrigin(DEFAULT_MCP_URL), "https://app.supabeast.com");
+  assert.equal(resolveAppOrigin("http://127.0.0.1:8787/mcp"), "http://127.0.0.1:8787");
+});
+
+test("credentials store enforces expiration, saving, loading, and clearing", () => {
+  const dir = makeTempDir("sb-creds-");
+  try {
+    const opts = { homeDir: dir, env: { XDG_CONFIG_HOME: path.join(dir, "xdg") }, now: 1_000_000 };
+    const savedPath = saveCredential(
+      "https://app.supabeast.com",
+      {
+        token: "sbcli_secret",
+        expiresAt: 2_000_000,
+        user: { id: "u1", github_login: "alice" },
+        workspace: { id: "w1", name: "Personal" },
+      },
+      opts,
+    );
+    assert.equal(savedPath, resolveCredentialsPath(opts));
+    if (process.platform !== "win32") {
+      assert.equal(statSync(savedPath).mode & 0o777, 0o600);
+    }
+    assert.equal(loadCredential("https://app.supabeast.com", opts).token, "sbcli_secret");
+    assert.equal(
+      loadCredential("https://app.supabeast.com", { ...opts, now: 2_000_001 }),
+      null,
+    );
+    assert.equal(clearCredential("https://app.supabeast.com", opts), true);
+    assert.equal(loadCredential("https://app.supabeast.com", opts), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("local-project detects Supabase ref, GitHub HTTPS/SSH remotes, and git branch", () => {
+  assert.equal(parseGitHubRemote("git@github.com:acme-org/web-app.git"), "acme-org/web-app");
+  assert.equal(
+    parseGitHubRemote("https://github.com/acme-org/web-app.git"),
+    "acme-org/web-app",
+  );
+  assert.equal(parseGitHubRemote("https://gitlab.com/org/repo.git"), null);
+
+  const dir = makeTempDir("sb-local-");
+  try {
+    mkdirSync(path.join(dir, "supabase", ".temp"), { recursive: true });
+    writeFileSync(path.join(dir, "supabase", ".temp", "project-ref"), "abcdefghijklmnopqrst\n");
+    mkdirSync(path.join(dir, ".git"), { recursive: true });
+    writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/staging\n");
+    writeFileSync(
+      path.join(dir, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:acme-org/web-app.git\n',
+    );
+    assert.deepEqual(detectLocalProject({ cwd: dir }), {
+      supabaseProjectRef: "abcdefghijklmnopqrst",
+      githubRepository: "acme-org/web-app",
+      gitBranch: "staging",
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseCliArgs supports cloud onboarding commands and validates combinations", () => {
+  const parsed = parseCliArgs([
+    "connect",
+    "github",
+    "--repo",
+    "acme-org/web-app",
+    "--branch",
+    "staging",
+    "--fix-branch",
+    "main",
+    "--root",
+    "apps/api",
+    "--no-browser",
+    "-y",
+  ]);
+  assert.equal(parsed.command, "connect");
+  assert.equal(parsed.connectTarget, "github");
+  assert.equal(parsed.repo, "acme-org/web-app");
+  assert.equal(parsed.branch, "staging");
+  assert.equal(parsed.fixBranch, "main");
+  assert.equal(parsed.root, "apps/api");
+  assert.equal(parsed.noBrowser, true);
+  assert.equal(parsed.yes, true);
+
+  const clientSet = parseCliArgs(["--client=claude,cursor", "--scope=project"]);
+  assert.deepEqual([...clientSet.clients], ["claude", "cursor"]);
+  assert.equal(clientSet.scope, "project");
+
+  assert.throws(() => parseCliArgs(["init", "--setup", "--local-only"]), /Cannot combine/);
+});
+
+test("cloud CLI flows support login with loopback callback, connect supabase/github, status, logout, and end-to-end init", async () => {
+  const mock = createMockCloudServer();
+  const homeDir = makeTempDir("sb-cloud-home-");
+  const cwd = makeTempDir("sb-cloud-cwd-");
+  mkdirSync(path.join(cwd, "supabase", ".temp"), { recursive: true });
+  writeFileSync(path.join(cwd, "supabase", ".temp", "project-ref"), "abcdefghijklmnopqrst\n");
+  mkdirSync(path.join(cwd, ".git"), { recursive: true });
+  writeFileSync(path.join(cwd, ".git", "HEAD"), "ref: refs/heads/staging\n");
+  writeFileSync(
+    path.join(cwd, ".git", "config"),
+    '[remote "origin"]\n\turl = https://github.com/acme-org/web-app.git\n',
+  );
+
+  try {
+    const { origin, mcpUrl } = await mock.listen();
+    const env = { XDG_CONFIG_HOME: path.join(homeDir, "xdg") };
+
+    const openAndFollow = async (url) => {
+      await fetch(url, { redirect: "follow" });
+      return { launched: true };
+    };
+
+    // 1. `login` with loopback callback
+    {
+      const streams = captureStreams();
+      const code = await runCli(["login", "--url", mcpUrl, "--json"], {
+        cwd,
+        homeDir,
+        env,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+        pollIntervalMs: 10,
+        openBrowserImpl: openAndFollow,
+      });
+      assert.equal(code, 0, streams.getErr());
+      const out = JSON.parse(streams.getOut());
+      assert.equal(out.ok, true);
+      assert.equal(out.user.github_login, "alice");
+      assert.ok(loadCredential(origin, { env, homeDir }));
+    }
+
+    // 2. `connect supabase` auto-picks local project ref & enables MCP
+    {
+      const streams = captureStreams();
+      const code = await runCli(["connect", "supabase", "--url", mcpUrl, "--json"], {
+        cwd,
+        homeDir,
+        env,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+        pollIntervalMs: 10,
+        openBrowserImpl: openAndFollow,
+      });
+      assert.equal(code, 0, streams.getErr());
+      const out = JSON.parse(streams.getOut());
+      assert.equal(out.project_ref, "abcdefghijklmnopqrst");
+      assert.equal(out.mcp_enabled, true);
+      assert.equal(mock.state.supabaseSelectCalls.length, 1);
+      assert.equal(mock.state.supabaseSelectCalls[0].enable_mcp, true);
+    }
+
+    // 3. `connect github` with `--branch` / `--fix-branch` / `--root` + local repo auto-match
+    {
+      const streams = captureStreams();
+      const code = await runCli(
+        [
+          "connect",
+          "github",
+          "--url",
+          mcpUrl,
+          "--branch",
+          "staging",
+          "--fix-branch",
+          "main",
+          "--root",
+          "apps/api",
+          "--json",
+        ],
+        {
+          cwd,
+          homeDir,
+          env,
+          stdout: streams.stdout,
+          stderr: streams.stderr,
+          pollIntervalMs: 10,
+          openBrowserImpl: openAndFollow,
+        },
+      );
+      assert.equal(code, 0, streams.getErr());
+      const out = JSON.parse(streams.getOut());
+      assert.equal(out.repository, "acme-org/web-app");
+      assert.equal(out.branch, "staging");
+      assert.equal(out.fix_branch, "main");
+      assert.equal(out.root, "apps/api");
+    }
+
+    // 4. `status --json` reports workspace, environment, and local detection
+    {
+      const streams = captureStreams();
+      const code = await runCli(["status", "--url", mcpUrl, "--json"], {
+        cwd,
+        homeDir,
+        env,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+      });
+      assert.equal(code, 0, streams.getErr());
+      const out = JSON.parse(streams.getOut());
+      assert.equal(out.authenticated, true);
+      assert.equal(out.connection.project_ref, "abcdefghijklmnopqrst");
+      assert.equal(out.environments[0].repository, "acme-org/web-app");
+      assert.equal(out.local.githubRepository, "acme-org/web-app");
+    }
+
+    // 5. `logout` revokes server token and clears credentials
+    {
+      const streams = captureStreams();
+      const code = await runCli(["logout", "--url", mcpUrl, "--json"], {
+        cwd,
+        homeDir,
+        env,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+      });
+      assert.equal(code, 0, streams.getErr());
+      assert.equal(JSON.parse(streams.getOut()).cleared, true);
+      assert.equal(loadCredential(origin, { env, homeDir }), null);
+      assert.equal(mock.state.revokedTokens.length, 1);
+    }
+
+    // 6. Full `init --setup` from logged-out state (`--no-browser` polling fallback + agent setup)
+    {
+      mock.state.connectedProject = null;
+      mock.state.environments = [];
+      const streams = captureStreams();
+      const pending = runCli(
+        [
+          "init",
+          "--setup",
+          "--no-browser",
+          "--skip-github",
+          "--client",
+          "claude",
+          "--scope",
+          "project",
+          "--url",
+          mcpUrl,
+          "--json",
+        ],
+        {
+          cwd,
+          homeDir,
+          env,
+          stdout: streams.stdout,
+          stderr: streams.stderr,
+          pollIntervalMs: 10,
+          timeoutMs: 5_000,
+        },
+      );
+
+      // Approve flows asynchronously as they are created while CLI polls in --no-browser mode
+      const approved = new Set();
+      const timer = setInterval(async () => {
+        for (const [flowId, flow] of mock.state.flows.entries()) {
+          if (!flow.ready && !approved.has(flowId)) {
+            approved.add(flowId);
+            await fetch(`${origin}/mock-approve?flow_id=${flowId}`);
+          }
+        }
+      }, 15);
+
+      const code = await pending;
+      clearInterval(timer);
+      assert.equal(code, 0, streams.getErr());
+      const out = JSON.parse(streams.getOut());
+      assert.equal(out.cloud.supabase.project_ref, "abcdefghijklmnopqrst");
+      assert.equal(out.cloud.supabase.mcp_enabled, true);
+      assert.equal(out.cloud.github.skipped, true);
+      const mcpJson = JSON.parse(readFileSync(path.join(cwd, ".mcp.json"), "utf8"));
+      assert.equal(mcpJson.mcpServers.supabeast.url, mcpUrl);
+    }
+
+    // 7. Interactive `init` reuses connected environment and auto-enables MCP when previously disabled
+    {
+      mock.state.environments[0].mcp_enabled = false;
+      const streams = captureStreams();
+      const answers = [true, false]; // keep Supabase project -> skip GitHub link
+      const code = await runCli(
+        ["init", "--client", "cursor", "--scope", "project", "--url", mcpUrl],
+        {
+          cwd,
+          homeDir,
+          env,
+          stdout: streams.stdout,
+          stderr: streams.stderr,
+          isInteractiveImpl: () => true,
+          createPrompterImpl: () => ({
+            confirm: async () => answers.shift() ?? false,
+            input: async (_q, def) => def,
+            select: async (_q, items) => items[0].value,
+          }),
+        },
+      );
+      assert.equal(code, 0, streams.getErr());
+      assert.equal(mock.state.enableMcpCalls.length, 1);
+      assert.equal(mock.state.environments[0].mcp_enabled, true);
+      assert.match(streams.getOut(), /Cloud workspace:/);
+      assert.match(streams.getOut(), /Remote MCP: enabled/);
+    }
+  } finally {
+    await mock.close();
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

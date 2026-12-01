@@ -12,7 +12,7 @@
     "sync:assets": "node scripts/sync-assets.mjs",
     "check:sync": "node scripts/sync-assets.mjs --check",
     "audit:ip": "node scripts/audit-ip-boundary.mjs",
-    "test": "node --test test/clients.test.mjs test/cli.test.mjs test/check.test.mjs test/manifests.test.mjs",
+    "test": "node --test test/clients.test.mjs test/cli.test.mjs test/check.test.mjs test/manifests.test.mjs test/cloud.test.mjs",
     "check": "npm run check:sync && npm run audit:ip && npm test"
   }
 }

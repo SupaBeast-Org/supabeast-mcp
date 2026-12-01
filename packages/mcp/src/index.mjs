@@ -1,5 +1,8 @@
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { cliRequest, runBrowserFlow } from "./api.mjs";
+import { openBrowser, startLoopbackCallbackServer } from "./browser.mjs";
 import { inspectLocalState, probeRemoteMcp } from "./check.mjs";
 import {
   applyClientConfig,
@@ -13,24 +16,68 @@ import {
   DEFAULT_MCP_URL,
   PACKAGE_VERSION,
   SUPPORTED_CLIENTS,
+  resolveAppOrigin,
   validateMcpUrl,
 } from "./constants.mjs";
+import {
+  clearCredential,
+  loadCredential,
+  resolveCredentialsPath,
+  saveCredential,
+} from "./credentials.mjs";
+import { detectLocalProject } from "./local-project.mjs";
+import { createTerminalPrompter, isInteractiveTerminal } from "./prompt.mjs";
 import { installSkillFiles } from "./skill.mjs";
 
-const USAGE = `SupaBeast Remote MCP & Companion Skill Installer (v${PACKAGE_VERSION})
+export {
+  DEFAULT_MCP_URL,
+  PACKAGE_VERSION,
+  SUPPORTED_CLIENTS,
+  applyClientConfig,
+  detectInstalledClients,
+  inspectLocalState,
+  probeRemoteMcp,
+  renderManualSnippets,
+  resolveAppOrigin,
+  resolveClientTarget,
+  validateMcpUrl,
+};
+
+const CLOUD_COMMANDS = new Set(["init", "login", "logout", "status", "connect"]);
+
+const USAGE = `SupaBeast Remote MCP & CLI Onboarding (v${PACKAGE_VERSION})
 
 Usage:
-  npx @supabeast/mcp [init|check] [options]
-  npx supabeast [init|check] [options]
+  npx @supabeast/mcp [command] [options]
+  npx supabeast [command] [options]
+
+Commands:
+  init                  Sign in, connect Supabase, link GitHub, and configure local agents (default)
+  login                 Sign in to SupaBeast via browser PKCE authorization
+  logout                Revoke and clear stored CLI credentials
+  status                Show signed-in workspace, Supabase connection, environments, and Remote MCP status
+  connect [target]      Connect Supabase (\`supabase\`) or GitHub (\`github\`) to your workspace
+  check                 Verify Remote MCP endpoint discovery and local client configs
+  help                  Show this help message
 
 Options:
   -c, --client <list>   Target clients (claude, cursor, codex, opencode, all)
-      --scope <scope>   Config scope: user (default) or project
+  -s, --scope <scope>   Config scope: user (default) or project
+      --url <url>       Override Remote MCP URL (default: ${DEFAULT_MCP_URL})
+      --setup           Run cloud account/project setup even in non-interactive mode
+      --local-only      Configure local coding agents and SKILL.md only (skip cloud login/setup)
+      --no-browser      Print authorization URL instead of launching a browser window
+      --project <ref>   Supabase project ref (or name) to connect
+      --repo <slug>     GitHub repository (owner/repo) to link
+      --branch <name>   Git branch for static code/migration analysis
+      --fix-branch <n>  Target branch for generated fix PRs
+      --root <path>     Subdirectory path inside the linked repository
+      --skip-github     Skip optional GitHub App repository connection during init
+  -y, --yes             Accept detected defaults without extra confirmation prompts
       --skill-only      Install only SKILL.md without editing MCP config files
       --mcp-only        Configure only Remote MCP without installing SKILL.md
       --check           Verify Remote MCP endpoint reachability and local setup
       --dry-run         Preview planned file changes without writing to disk
-      --url <url>       Override Remote MCP URL (default: ${DEFAULT_MCP_URL})
       --json            Emit machine-readable JSON output
   -v, --version         Print version
   -h, --help            Show this help message
@@ -57,12 +104,44 @@ function parseClientsFlag(rawValue, set) {
   }
 }
 
+function readNextValue(argv, index, flagName) {
+  const value = argv[index + 1];
+  if (value === undefined) {
+    throw Error(`${flagName} requires a value`);
+  }
+  return value;
+}
+
+function matchKeyValueFlag(arg, argv, index, names) {
+  for (const name of names) {
+    if (arg === name) {
+      return { matched: true, value: readNextValue(argv, index, name), advance: 1 };
+    }
+    if (arg.startsWith(`${name}=`)) {
+      return { matched: true, value: arg.slice(name.length + 1), advance: 0 };
+    }
+  }
+  return { matched: false };
+}
+
 /** Parse CLI argv tokens into normalized options. */
 export function parseCliArgs(argv) {
   const opts = {
     command: "init",
     clients: new Set(),
     scope: "user",
+    url: DEFAULT_MCP_URL,
+    connectTarget: null,
+    setup: false,
+    localOnly: false,
+    noBrowser: false,
+    project: null,
+    repo: null,
+    branch: null,
+    fixBranch: null,
+    root: null,
+    skipGithub: false,
+    yes: false,
     skillOnly: false,
     mcpOnly: false,
     check: false,
@@ -70,7 +149,6 @@ export function parseCliArgs(argv) {
     json: false,
     help: false,
     version: false,
-    url: DEFAULT_MCP_URL,
   };
   let seenCommand = false;
 
@@ -78,56 +156,143 @@ export function parseCliArgs(argv) {
     const arg = argv[i];
     if (arg === "-h" || arg === "--help") {
       opts.help = true;
-    } else if (arg === "-v" || arg === "--version") {
+      continue;
+    }
+    if (arg === "-v" || arg === "--version") {
       opts.version = true;
-    } else if (arg === "--skill-only") {
+      continue;
+    }
+    if (arg === "-y" || arg === "--yes") {
+      opts.yes = true;
+      continue;
+    }
+    if (arg === "--skill-only") {
       opts.skillOnly = true;
-    } else if (arg === "--mcp-only") {
+      continue;
+    }
+    if (arg === "--mcp-only") {
       opts.mcpOnly = true;
-    } else if (arg === "--check") {
+      continue;
+    }
+    if (arg === "--check") {
       opts.check = true;
-    } else if (arg === "--dry-run") {
+      opts.command = "check";
+      seenCommand = true;
+      continue;
+    }
+    if (arg === "--dry-run") {
       opts.dryRun = true;
-    } else if (arg === "--json") {
+      continue;
+    }
+    if (arg === "--json") {
       opts.json = true;
-    } else if (arg === "-c" || arg === "--client") {
-      const value = argv[++i];
-      if (value === undefined) throw Error(`${arg} requires a value`);
-      parseClientsFlag(value, opts.clients);
-    } else if (arg.startsWith("--client=")) {
-      parseClientsFlag(arg.slice("--client=".length), opts.clients);
-    } else if (arg === "--scope") {
-      const value = argv[++i];
-      if (value !== "user" && value !== "project") {
+      continue;
+    }
+    if (arg === "--setup") {
+      opts.setup = true;
+      continue;
+    }
+    if (arg === "--local-only") {
+      opts.localOnly = true;
+      continue;
+    }
+    if (arg === "--no-browser") {
+      opts.noBrowser = true;
+      continue;
+    }
+    if (arg === "--skip-github") {
+      opts.skipGithub = true;
+      continue;
+    }
+
+    const clientFlag = matchKeyValueFlag(arg, argv, i, ["-c", "--client"]);
+    if (clientFlag.matched) {
+      parseClientsFlag(clientFlag.value, opts.clients);
+      i += clientFlag.advance;
+      continue;
+    }
+
+    const scopeFlag = matchKeyValueFlag(arg, argv, i, ["-s", "--scope"]);
+    if (scopeFlag.matched) {
+      if (scopeFlag.value !== "user" && scopeFlag.value !== "project") {
         throw Error("--scope must be 'user' or 'project'");
       }
-      opts.scope = value;
-    } else if (arg.startsWith("--scope=")) {
-      const value = arg.slice("--scope=".length);
-      if (value !== "user" && value !== "project") {
-        throw Error("--scope must be 'user' or 'project'");
-      }
-      opts.scope = value;
-    } else if (arg === "--url") {
-      const value = argv[++i];
-      if (value === undefined) throw Error("--url requires a value");
-      opts.url = validateMcpUrl(value);
-    } else if (arg.startsWith("--url=")) {
-      opts.url = validateMcpUrl(arg.slice("--url=".length));
-    } else if (arg.startsWith("-")) {
+      opts.scope = scopeFlag.value;
+      i += scopeFlag.advance;
+      continue;
+    }
+
+    const urlFlag = matchKeyValueFlag(arg, argv, i, ["--url"]);
+    if (urlFlag.matched) {
+      opts.url = validateMcpUrl(urlFlag.value);
+      i += urlFlag.advance;
+      continue;
+    }
+
+    const projectFlag = matchKeyValueFlag(arg, argv, i, ["--project"]);
+    if (projectFlag.matched) {
+      opts.project = projectFlag.value;
+      i += projectFlag.advance;
+      continue;
+    }
+
+    const repoFlag = matchKeyValueFlag(arg, argv, i, ["--repo"]);
+    if (repoFlag.matched) {
+      opts.repo = repoFlag.value;
+      i += repoFlag.advance;
+      continue;
+    }
+
+    const branchFlag = matchKeyValueFlag(arg, argv, i, ["--branch"]);
+    if (branchFlag.matched) {
+      opts.branch = branchFlag.value;
+      i += branchFlag.advance;
+      continue;
+    }
+
+    const fixBranchFlag = matchKeyValueFlag(arg, argv, i, ["--fix-branch"]);
+    if (fixBranchFlag.matched) {
+      opts.fixBranch = fixBranchFlag.value;
+      i += fixBranchFlag.advance;
+      continue;
+    }
+
+    const rootFlag = matchKeyValueFlag(arg, argv, i, ["--root"]);
+    if (rootFlag.matched) {
+      opts.root = rootFlag.value;
+      i += rootFlag.advance;
+      continue;
+    }
+
+    if (arg.startsWith("-")) {
       throw Error(`Unknown option: ${arg}`);
-    } else if (!seenCommand && (arg === "init" || arg === "check" || arg === "help")) {
+    }
+
+    if (!seenCommand && (CLOUD_COMMANDS.has(arg) || arg === "check" || arg === "help")) {
       seenCommand = true;
       opts.command = arg;
       if (arg === "check") opts.check = true;
       if (arg === "help") opts.help = true;
-    } else {
-      throw Error(`Unexpected argument: ${arg}`);
+      continue;
     }
+
+    if (
+      opts.command === "connect" &&
+      !opts.connectTarget &&
+      (arg === "supabase" || arg === "github")
+    ) {
+      opts.connectTarget = arg;
+      continue;
+    }
+
+    throw Error(`Unexpected argument: ${arg}`);
   }
 
   if (opts.skillOnly && opts.mcpOnly) {
     throw Error("Cannot combine --skill-only and --mcp-only");
+  }
+  if (opts.setup && opts.localOnly) {
+    throw Error("Cannot combine --setup and --local-only");
   }
 
   return opts;
@@ -138,11 +303,18 @@ function formatStatusLabel(status) {
   return status;
 }
 
-function formatCheckText(remote, local) {
+function formatCheckText(remote, local, cred) {
   const lines = [`SupaBeast Remote MCP Check (${remote.endpoint})`, ""];
   for (const item of remote.checks) {
     const marker = item.ok ? "[OK]" : "[FAIL]";
     lines.push(`${marker} ${item.label}: ${item.detail}`);
+  }
+  lines.push("");
+  if (cred) {
+    const who = cred.user?.github_login ? ` as @${cred.user.github_login}` : "";
+    lines.push(`CLI session: signed in${who} (${cred.workspace?.name ?? "Personal"})`);
+  } else {
+    lines.push("CLI session: not signed in (run `npx supabeast login`)");
   }
   lines.push("", "Local client configurations:");
   const configured = local.clients.filter((c) => c.configStatus !== "missing");
@@ -171,6 +343,24 @@ function formatInitText(result) {
     `Endpoint: ${result.endpoint}`,
     "",
   ];
+
+  if (result.cloud) {
+    lines.push("Cloud workspace:");
+    lines.push(
+      `  Account:  ${result.cloud.user?.github_login ? `@${result.cloud.user.github_login}` : "signed in"} (${result.cloud.workspace?.name ?? "Personal"})`,
+    );
+    lines.push(
+      `  Supabase: ${result.cloud.supabase.project_name} (${result.cloud.supabase.project_ref}) — Remote MCP: ${result.cloud.supabase.mcp_enabled ? "enabled" : "disabled"}`,
+    );
+    if (result.cloud.github?.repository) {
+      lines.push(
+        `  GitHub:   ${result.cloud.github.repository} (branch: ${result.cloud.github.branch})`,
+      );
+    } else {
+      lines.push("  GitHub:   skipped (link later with `npx supabeast connect github`)");
+    }
+    lines.push("");
+  }
 
   if (result.autoDetectedNone) {
     lines.push(
@@ -215,12 +405,20 @@ function formatInitText(result) {
     }
   }
 
-  lines.push(
-    "Next steps:",
-    "  1. Connect your Supabase project at https://app.supabeast.com (if you have not already).",
-    "  2. Open or restart your coding agent and complete the browser OAuth sign-in prompt.",
-    '  3. Ask your agent: "List my top production hotspots with SupaBeast"',
-  );
+  if (result.cloud) {
+    lines.push(
+      "Next steps:",
+      "  1. Open or restart your coding agent and complete the browser OAuth prompt if asked.",
+      '  2. Ask your agent: "List my top production hotspots with SupaBeast"',
+    );
+  } else {
+    lines.push(
+      "Next steps:",
+      "  1. Connect your Supabase project at https://app.supabeast.com (if you have not already).",
+      "  2. Open or restart your coding agent and complete the browser OAuth sign-in prompt.",
+      '  3. Ask your agent: "List my top production hotspots with SupaBeast"',
+    );
+  }
   if (result.hasErrors) {
     lines.push(
       "",
@@ -230,16 +428,457 @@ function formatInitText(result) {
   return lines.join("\n") + "\n";
 }
 
+function shouldRunCloudSetup(args, interactive) {
+  if (args.localOnly || args.mcpOnly || args.skillOnly || args.dryRun) {
+    return false;
+  }
+  if (args.setup || args.project || args.repo || args.skipGithub) {
+    return true;
+  }
+  if (args.json) {
+    return false;
+  }
+  return Boolean(interactive);
+}
+
+function buildCredentialOptions(ctx) {
+  return {
+    env: ctx.env,
+    homeDir: ctx.homeDir,
+    platform: ctx.platform,
+    pathApi: ctx.pathApi,
+    now: ctx.now,
+  };
+}
+
+function buildFlowOptions(ctx, args) {
+  return {
+    appOrigin: ctx.appOrigin,
+    noBrowser: args.noBrowser,
+    fetchImpl: ctx.fetchImpl,
+    openBrowserImpl: ctx.openBrowserImpl,
+    startCallbackServerImpl: ctx.startCallbackServerImpl,
+    stdout: ctx.stdout,
+    pollIntervalMs: ctx.pollIntervalMs,
+    timeoutMs: ctx.timeoutMs,
+    json: args.json,
+  };
+}
+
+async function fetchStatus(ctx, token) {
+  return cliRequest({
+    appOrigin: ctx.appOrigin,
+    path: "/api/cli/status",
+    method: "GET",
+    token,
+    fetchImpl: ctx.fetchImpl,
+  });
+}
+
+async function performLogin(ctx, args) {
+  const result = await runBrowserFlow({
+    ...buildFlowOptions(ctx, args),
+    startPath: "/api/cli/auth/start",
+    pollPath: "/api/cli/auth/poll",
+  });
+  const payload = result.data;
+  const nowMs = ctx.now ?? Date.now();
+  const expiresAt =
+    typeof payload.expires_in === "number" ? nowMs + payload.expires_in * 1_000 : undefined;
+  const credentialsPath = saveCredential(
+    ctx.appOrigin,
+    {
+      token: payload.token,
+      expiresAt,
+      user: payload.user ?? null,
+      workspace: payload.workspace ?? null,
+    },
+    buildCredentialOptions(ctx),
+  );
+  return {
+    token: payload.token,
+    expiresAt,
+    user: payload.user ?? null,
+    workspace: payload.workspace ?? null,
+    credentialsPath,
+  };
+}
+
+async function ensureAuthenticated(ctx, args, log) {
+  const credOpts = buildCredentialOptions(ctx);
+  const cred = loadCredential(ctx.appOrigin, credOpts);
+
+  if (cred?.token) {
+    const statusRes = await fetchStatus(ctx, cred.token);
+    if (statusRes.ok && statusRes.data) {
+      return { token: cred.token, statusData: statusRes.data, loggedInNow: false };
+    }
+    if (statusRes.status === 401) {
+      clearCredential(ctx.appOrigin, credOpts);
+      log("Stored CLI session expired or was revoked. Starting a new sign-in...");
+    } else {
+      throw Error(statusRes.data?.error || `Failed to inspect account status (${statusRes.status})`);
+    }
+  } else {
+    log(`Signing in to ${ctx.appOrigin}...`);
+  }
+
+  const login = await performLogin(ctx, args);
+  const handle = login.user?.github_login ? `@${login.user.github_login}` : "your account";
+  const wsName = login.workspace?.name ?? "Personal";
+  log(`Signed in as ${handle} (workspace: ${wsName}).`);
+
+  const statusRes = await fetchStatus(ctx, login.token);
+  if (!statusRes.ok || !statusRes.data) {
+    throw Error(statusRes.data?.error || `Failed to load workspace status (${statusRes.status})`);
+  }
+  return { token: login.token, statusData: statusRes.data, loggedInNow: true };
+}
+
+async function maybeSwitchWorkspace(ctx, token, statusData, args, log) {
+  const workspaces = Array.isArray(statusData.workspaces) ? statusData.workspaces : [];
+  if (workspaces.length <= 1 || !ctx.interactive || args.yes) {
+    return statusData;
+  }
+  const currentId = statusData.workspace?.id;
+  const keepCurrent = await ctx.prompter.confirm(
+    `Continue in workspace "${statusData.workspace?.name ?? currentId}"?`,
+    true,
+  );
+  if (keepCurrent) {
+    return statusData;
+  }
+  const items = workspaces.map((ws) => ({
+    value: ws.id,
+    label: `${ws.name} (${ws.role})`,
+    badge: ws.id === currentId ? "current" : undefined,
+  }));
+  const defaultIdx = Math.max(
+    0,
+    workspaces.findIndex((ws) => ws.id === currentId),
+  );
+  const nextTenantId = await ctx.prompter.select("Select a SupaBeast workspace:", items, defaultIdx);
+  if (nextTenantId !== currentId) {
+    const switchRes = await cliRequest({
+      appOrigin: ctx.appOrigin,
+      path: "/api/cli/workspace/switch",
+      method: "POST",
+      token,
+      fetchImpl: ctx.fetchImpl,
+      body: { tenant_id: nextTenantId },
+    });
+    if (!switchRes.ok) {
+      throw Error(switchRes.data?.error || `Workspace switch failed (${switchRes.status})`);
+    }
+    const refreshed = await fetchStatus(ctx, token);
+    if (!refreshed.ok || !refreshed.data) {
+      throw Error(refreshed.data?.error || `Failed to reload status (${refreshed.status})`);
+    }
+    log(`Switched workspace to ${refreshed.data.workspace?.name ?? nextTenantId}.`);
+    return refreshed.data;
+  }
+  return statusData;
+}
+
+async function pickSupabaseProject(projects, ctx, args) {
+  if (!Array.isArray(projects) || projects.length === 0) {
+    throw Error("No Supabase projects were found in the authorized Supabase account.");
+  }
+
+  if (args.project) {
+    const needle = args.project.trim();
+    const match = projects.find(
+      (item) => item.ref === needle || item.name?.toLowerCase() === needle.toLowerCase(),
+    );
+    if (!match) {
+      throw Error(`Supabase project "${args.project}" was not found in the authorized account.`);
+    }
+    return match;
+  }
+
+  const localRef = ctx.local.supabaseProjectRef;
+  const localMatch = localRef ? projects.find((item) => item.ref === localRef) : null;
+  if (localMatch) {
+    if (!ctx.interactive || args.yes) {
+      return localMatch;
+    }
+    const confirmed = await ctx.prompter.confirm(
+      `Use local Supabase project ${localMatch.name} (${localMatch.ref})?`,
+      true,
+    );
+    if (confirmed) {
+      return localMatch;
+    }
+  }
+
+  if (projects.length === 1 && (!ctx.interactive || args.yes)) {
+    return projects[0];
+  }
+
+  if (!ctx.interactive) {
+    throw Error(
+      `Multiple Supabase projects found (${projects.map((p) => p.ref).join(", ")}). Re-run with --project <ref>.`,
+    );
+  }
+
+  const defaultIdx = localMatch ? projects.indexOf(localMatch) : 0;
+  const selectedRef = await ctx.prompter.select(
+    "Select the Supabase project to connect:",
+    projects.map((item) => ({
+      value: item.ref,
+      label: `${item.name} (${item.ref})`,
+      badge: item.ref === localRef ? "local" : undefined,
+    })),
+    Math.max(0, defaultIdx),
+  );
+  return projects.find((item) => item.ref === selectedRef) ?? projects[0];
+}
+
+async function connectSupabaseStep(ctx, token, args, log) {
+  log("Authorize Supabase access in your browser to connect your database...");
+  const flow = await runBrowserFlow({
+    ...buildFlowOptions(ctx, args),
+    token,
+    startPath: "/api/cli/supabase/start",
+    pollPath: "/api/cli/supabase/projects",
+  });
+
+  const projects = flow.data?.projects ?? [];
+  const selected = await pickSupabaseProject(projects, ctx, args);
+  log(`Connecting Supabase project ${selected.name} (${selected.ref}) and enabling Remote MCP...`);
+
+  const selectRes = await cliRequest({
+    appOrigin: ctx.appOrigin,
+    path: "/api/cli/supabase/select",
+    method: "POST",
+    token,
+    fetchImpl: ctx.fetchImpl,
+    body: {
+      flow_id: flow.flowId,
+      code_verifier: flow.verifier,
+      project_ref: selected.ref,
+      enable_mcp: true,
+    },
+  });
+  if (!selectRes.ok || !selectRes.data) {
+    throw Error(selectRes.data?.error || `Failed to connect Supabase project (${selectRes.status})`);
+  }
+
+  return selectRes.data;
+}
+
+async function ensureMcpEnabled(ctx, token, envObj, log) {
+  if (envObj.mcp_enabled) {
+    return envObj;
+  }
+  const enableRes = await cliRequest({
+    appOrigin: ctx.appOrigin,
+    path: "/api/cli/mcp/enable",
+    method: "POST",
+    token,
+    fetchImpl: ctx.fetchImpl,
+    body: { environment_id: envObj.id },
+  });
+  if (!enableRes.ok || !enableRes.data) {
+    throw Error(enableRes.data?.error || `Failed to enable Remote MCP (${enableRes.status})`);
+  }
+  log(`Enabled Remote MCP for ${envObj.project_name} (${envObj.project_ref}).`);
+  return { ...envObj, mcp_enabled: Boolean(enableRes.data.mcp_enabled) };
+}
+
+async function pickGitHubRepository(repositories, ctx, args) {
+  if (!Array.isArray(repositories) || repositories.length === 0) {
+    throw Error(
+      "No GitHub repositories are accessible to the SupaBeast GitHub App. Install it on your repository and retry.",
+    );
+  }
+
+  if (args.repo) {
+    const needle = args.repo.trim().toLowerCase();
+    const match = repositories.find(
+      (item) => item.full_name?.toLowerCase() === needle || String(item.id) === needle,
+    );
+    if (!match) {
+      throw Error(`GitHub repository "${args.repo}" was not found among installed repositories.`);
+    }
+    return match;
+  }
+
+  const localSlug = ctx.local.githubRepository?.toLowerCase();
+  const localMatch = localSlug
+    ? repositories.find((item) => item.full_name?.toLowerCase() === localSlug)
+    : null;
+  if (localMatch) {
+    if (!ctx.interactive || args.yes) {
+      return localMatch;
+    }
+    const confirmed = await ctx.prompter.confirm(
+      `Link local GitHub repository ${localMatch.full_name}?`,
+      true,
+    );
+    if (confirmed) {
+      return localMatch;
+    }
+  }
+
+  if (repositories.length === 1 && (!ctx.interactive || args.yes)) {
+    return repositories[0];
+  }
+
+  if (!ctx.interactive) {
+    throw Error("Multiple GitHub repositories found. Re-run with --repo <owner/repo>.");
+  }
+
+  const defaultIdx = localMatch ? repositories.indexOf(localMatch) : 0;
+  const selectedId = await ctx.prompter.select(
+    "Select a GitHub repository to link:",
+    repositories.map((item) => ({
+      value: String(item.id),
+      label: `${item.full_name} (default: ${item.default_branch})`,
+      badge: item.full_name?.toLowerCase() === localSlug ? "local" : undefined,
+    })),
+    Math.max(0, defaultIdx),
+  );
+  return repositories.find((item) => String(item.id) === selectedId) ?? repositories[0];
+}
+
+async function connectGitHubStep(ctx, token, reviewProjectId, args, log) {
+  if (!reviewProjectId) {
+    throw Error(
+      "No connected Supabase project environment found. Connect Supabase first with `npx supabeast connect supabase`.",
+    );
+  }
+
+  log("Authorize or confirm the SupaBeast GitHub App in your browser...");
+  const flow = await runBrowserFlow({
+    ...buildFlowOptions(ctx, args),
+    token,
+    startPath: "/api/cli/github/start",
+    pollPath: "/api/cli/github/repositories",
+    startBody: { review_project_id: reviewProjectId },
+  });
+
+  const targetReviewProjectId = flow.data?.review_project_id ?? reviewProjectId;
+  const repositories = flow.data?.repositories ?? [];
+  const selected = await pickGitHubRepository(repositories, ctx, args);
+
+  let branch = args.branch ?? ctx.local.gitBranch ?? selected.default_branch ?? "main";
+  if (ctx.interactive && !args.yes && !args.branch) {
+    branch = await ctx.prompter.input("Analysis branch", branch);
+  }
+
+  const selectRes = await cliRequest({
+    appOrigin: ctx.appOrigin,
+    path: "/api/cli/github/select",
+    method: "POST",
+    token,
+    fetchImpl: ctx.fetchImpl,
+    body: {
+      flow_id: flow.flowId,
+      code_verifier: flow.verifier,
+      repository_id: selected.id,
+      branch,
+      ...(args.fixBranch ? { fix_branch: args.fixBranch } : {}),
+      ...(args.root ? { root: args.root } : {}),
+    },
+  });
+  if (!selectRes.ok || !selectRes.data) {
+    throw Error(selectRes.data?.error || `Failed to link GitHub repository (${selectRes.status})`);
+  }
+
+  return {
+    review_project_id: targetReviewProjectId,
+    ...selectRes.data,
+  };
+}
+
+function findPreferredEnvironment(statusData, args, local) {
+  const environments = Array.isArray(statusData.environments) ? statusData.environments : [];
+  if (environments.length === 0) return null;
+  if (args.project) {
+    const match = environments.find(
+      (item) =>
+        item.project_ref === args.project ||
+        item.project_name?.toLowerCase() === args.project.toLowerCase(),
+    );
+    if (match) return match;
+  }
+  if (local.supabaseProjectRef) {
+    const match = environments.find((item) => item.project_ref === local.supabaseProjectRef);
+    if (match) return match;
+  }
+  if (statusData.connection?.project_ref) {
+    const match = environments.find((item) => item.project_ref === statusData.connection.project_ref);
+    if (match) return match;
+  }
+  return environments[0];
+}
+
+function renderStatusLines(appOrigin, mcpUrl, statusData, local) {
+  const lines = [
+    `App Origin: ${appOrigin}`,
+    `User: ${statusData.user?.github_login ? `@${statusData.user.github_login}` : statusData.user?.id ?? "unknown"}`,
+    `Workspace: ${statusData.workspace?.name ?? "Personal"} (${statusData.workspace?.plan ?? "free"}, ${statusData.workspace?.role ?? "owner"})`,
+    `Remote MCP: ${mcpUrl}`,
+  ];
+
+  const conn = statusData.connection;
+  if (conn?.connected) {
+    const stateNote = conn.needs_reconnect ? "needs reconnect" : "connected";
+    lines.push(`Supabase: ${conn.project_name ?? conn.project_ref} (${conn.project_ref}) [${stateNote}]`);
+  } else {
+    lines.push("Supabase: not connected");
+  }
+
+  const envs = Array.isArray(statusData.environments) ? statusData.environments : [];
+  if (envs.length > 0) {
+    lines.push("");
+    lines.push("Environments:");
+    for (const envObj of envs) {
+      const mcp = envObj.mcp_enabled ? "MCP enabled" : "MCP disabled";
+      const pg = envObj.postgres_version ? `PG ${envObj.postgres_version}` : "PG unknown";
+      const repo = envObj.repository
+        ? `${envObj.repository}@${envObj.branch ?? "main"}`
+        : "GitHub not linked";
+      lines.push(`  - ${envObj.project_name ?? envObj.name} (${envObj.project_ref}) — ${pg}, ${mcp}, ${repo}`);
+    }
+  }
+
+  if (local.supabaseProjectRef || local.githubRepository) {
+    lines.push("");
+    lines.push("Detected in current directory:");
+    if (local.supabaseProjectRef) {
+      lines.push(`  - Supabase ref: ${local.supabaseProjectRef}`);
+    }
+    if (local.githubRepository) {
+      lines.push(
+        `  - Git repository: ${local.githubRepository}${local.gitBranch ? ` (${local.gitBranch})` : ""}`,
+      );
+    }
+  }
+
+  return lines;
+}
+
 /** Run the SupaBeast CLI entrypoint with injectable IO/env options and return process exit code. */
 export async function runCli(argv = process.argv.slice(2), options = {}) {
   const {
     cwd = process.cwd(),
     homeDir = os.homedir(),
     env = process.env,
+    platform = process.platform,
+    pathApi = path,
+    stdin = process.stdin,
     stdout = process.stdout,
     stderr = process.stderr,
     fetchImpl = fetch,
-    pathApi = path,
+    openBrowserImpl = openBrowser,
+    startCallbackServerImpl = startLoopbackCallbackServer,
+    isInteractiveImpl = isInteractiveTerminal,
+    createPrompterImpl = createTerminalPrompter,
+    pollIntervalMs,
+    timeoutMs,
+    now,
   } = options;
 
   let opts;
@@ -260,73 +899,393 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
     return 0;
   }
 
-  if (opts.check) {
-    const remote = await probeRemoteMcp({ url: opts.url, fetchImpl });
-    const local = inspectLocalState({ url: opts.url, homeDir, cwd, env, pathApi });
-    if (opts.json) {
-      stdout.write(JSON.stringify({ remote, local }, null, 2) + "\n");
-    } else {
-      stdout.write(formatCheckText(remote, local));
+  const interactive = Boolean(isInteractiveImpl(stdin, stdout));
+  const appOrigin = resolveAppOrigin(opts.url);
+  const local = detectLocalProject({ cwd, pathApi });
+  const ctx = {
+    cwd,
+    homeDir,
+    env,
+    platform,
+    pathApi,
+    stdin,
+    stdout,
+    stderr,
+    fetchImpl,
+    openBrowserImpl,
+    startCallbackServerImpl,
+    interactive,
+    prompter: interactive ? createPrompterImpl({ stdin, stdout }) : null,
+    pollIntervalMs,
+    timeoutMs,
+    now,
+    appOrigin,
+    local,
+  };
+  const log = (line) => {
+    if (!opts.json) {
+      stdout.write(`${line}\n`);
     }
-    return remote.ok ? 0 : 1;
-  }
-
-  const explicitClients = [...opts.clients];
-  const autoDetected =
-    explicitClients.length > 0 ? [] : detectInstalledClients({ homeDir, cwd, env, pathApi });
-  const targetClients = explicitClients.length > 0 ? explicitClients : autoDetected;
-  const autoDetectedNone = explicitClients.length === 0 && autoDetected.length === 0;
-
-  const configs = [];
-  const skillPaths = [];
-
-  if (autoDetectedNone) {
-    if (!opts.mcpOnly) {
-      const defaultSkillPath =
-        opts.scope === "project"
-          ? pathApi.join(cwd, ".agents", "skills", "supabeast", "SKILL.md")
-          : pathApi.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md");
-      skillPaths.push(defaultSkillPath);
-    }
-  } else {
-    for (const clientId of targetClients) {
-      const target = resolveClientTarget(clientId, {
-        scope: opts.scope,
-        homeDir,
-        cwd,
-        env,
-        pathApi,
-        url: opts.url,
-      });
-      if (!opts.skillOnly) {
-        configs.push(applyClientConfig(target, { dryRun: opts.dryRun, pathApi }));
-      }
-      if (!opts.mcpOnly) {
-        skillPaths.push(target.skillPath);
-      }
-    }
-  }
-
-  const skills = opts.mcpOnly ? [] : installSkillFiles(skillPaths, { dryRun: opts.dryRun, pathApi });
-  const hasErrors = configs.some((c) => c.status === "error");
-
-  const result = {
-    endpoint: opts.url,
-    scope: opts.scope,
-    dryRun: opts.dryRun,
-    targets: targetClients.map((id) => id),
-    targetLabels: targetClients.map((id) => CLIENT_LABELS[id]),
-    autoDetectedNone,
-    configs,
-    skills,
-    hasErrors,
   };
 
-  if (opts.json) {
-    stdout.write(JSON.stringify(result, null, 2) + "\n");
-  } else {
-    stdout.write(formatInitText(result));
-  }
+  try {
+    if (opts.check) {
+      const remote = await probeRemoteMcp({ url: opts.url, fetchImpl });
+      const localState = inspectLocalState({ url: opts.url, homeDir, cwd, env, pathApi });
+      const cred = loadCredential(appOrigin, buildCredentialOptions(ctx));
+      const cloudSession = {
+        authenticated: Boolean(cred),
+        user: cred?.user ?? null,
+        workspace: cred?.workspace ?? null,
+      };
+      if (opts.json) {
+        stdout.write(
+          JSON.stringify({ remote, local: localState, cloudSession, project: local }, null, 2) + "\n",
+        );
+      } else {
+        stdout.write(formatCheckText(remote, localState, cred));
+      }
+      return remote.ok ? 0 : 1;
+    }
 
-  return hasErrors ? 1 : 0;
+    if (opts.command === "login") {
+      log(`Signing in to ${appOrigin}...`);
+      const login = await performLogin(ctx, opts);
+      if (opts.json) {
+        stdout.write(
+          `${JSON.stringify({ ok: true, command: "login", appOrigin, ...login, token: undefined }, null, 2)}\n`,
+        );
+      } else {
+        const handle = login.user?.github_login ? `@${login.user.github_login}` : "your account";
+        log(`Signed in as ${handle} (workspace: ${login.workspace?.name ?? "Personal"}).`);
+        log(`Credentials saved to ${login.credentialsPath}`);
+      }
+      return 0;
+    }
+
+    if (opts.command === "logout") {
+      const credOpts = buildCredentialOptions(ctx);
+      const cred = loadCredential(appOrigin, credOpts);
+      if (cred?.token) {
+        try {
+          await cliRequest({
+            appOrigin,
+            path: "/api/cli/auth/logout",
+            method: "POST",
+            token: cred.token,
+            fetchImpl,
+            body: {},
+          });
+        } catch {
+          /* Always clear local credential even if network revocation fails. */
+        }
+      }
+      const cleared = clearCredential(appOrigin, credOpts);
+      if (opts.json) {
+        stdout.write(`${JSON.stringify({ ok: true, command: "logout", appOrigin, cleared }, null, 2)}\n`);
+      } else if (cleared) {
+        log(`Signed out of ${appOrigin}.`);
+      } else {
+        log(`No active CLI session found for ${appOrigin}.`);
+      }
+      return 0;
+    }
+
+    if (opts.command === "status") {
+      const credOpts = buildCredentialOptions(ctx);
+      const cred = loadCredential(appOrigin, credOpts);
+      const credentialsPath = resolveCredentialsPath(credOpts);
+      if (!cred?.token) {
+        if (opts.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                authenticated: false,
+                appOrigin,
+                mcpUrl: opts.url,
+                credentialsPath,
+                local,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          log(`Not signed in for ${appOrigin}.`);
+          log("Run `npx supabeast login` or `npx supabeast init` to connect your account.");
+        }
+        return 0;
+      }
+
+      const statusRes = await fetchStatus(ctx, cred.token);
+      if (statusRes.status === 401) {
+        clearCredential(appOrigin, credOpts);
+        if (opts.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                authenticated: false,
+                expired: true,
+                appOrigin,
+                mcpUrl: opts.url,
+                credentialsPath,
+                local,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          log("CLI session expired or was revoked. Run `npx supabeast login` to sign in again.");
+        }
+        return 0;
+      }
+      if (!statusRes.ok || !statusRes.data) {
+        throw Error(statusRes.data?.error || `Failed to load status (${statusRes.status})`);
+      }
+
+      if (opts.json) {
+        stdout.write(
+          `${JSON.stringify(
+            {
+              authenticated: true,
+              appOrigin,
+              mcpUrl: opts.url,
+              credentialsPath,
+              local,
+              ...statusRes.data,
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      } else {
+        for (const line of renderStatusLines(appOrigin, opts.url, statusRes.data, local)) {
+          stdout.write(`${line}\n`);
+        }
+      }
+      return 0;
+    }
+
+    if (opts.command === "connect") {
+      const target = opts.connectTarget ?? (opts.repo ? "github" : "supabase");
+      const auth = await ensureAuthenticated(ctx, opts, log);
+      const statusData = await maybeSwitchWorkspace(ctx, auth.token, auth.statusData, opts, log);
+
+      if (target === "supabase") {
+        const connected = await connectSupabaseStep(ctx, auth.token, opts, log);
+        if (opts.json) {
+          stdout.write(`${JSON.stringify({ ok: true, command: "connect", target, ...connected }, null, 2)}\n`);
+        } else {
+          log(
+            `Connected Supabase project ${connected.project_name} (${connected.project_ref}) [PG ${connected.postgres_version ?? "unknown"}, Remote MCP: ${connected.mcp_enabled ? "enabled" : "disabled"}].`,
+          );
+        }
+        return 0;
+      }
+
+      const envMatch = findPreferredEnvironment(statusData, opts, local);
+      const githubResult = await connectGitHubStep(
+        ctx,
+        auth.token,
+        envMatch?.review_project_id,
+        opts,
+        log,
+      );
+      if (opts.json) {
+        stdout.write(
+          `${JSON.stringify({ ok: true, command: "connect", target, ...githubResult }, null, 2)}\n`,
+        );
+      } else {
+        log(
+          `Linked GitHub repository ${githubResult.repository} (branch: ${githubResult.branch}) to review project.`,
+        );
+      }
+      return 0;
+    }
+
+    // Default command: `init`
+    let cloudSummary = null;
+    if (shouldRunCloudSetup(opts, interactive)) {
+      const auth = await ensureAuthenticated(ctx, opts, log);
+      const statusData = await maybeSwitchWorkspace(ctx, auth.token, auth.statusData, opts, log);
+
+      let connectedEnv = findPreferredEnvironment(statusData, opts, local);
+      const wantsProjectChange =
+        Boolean(opts.project) &&
+        connectedEnv?.project_ref !== opts.project &&
+        connectedEnv?.project_name?.toLowerCase() !== opts.project.toLowerCase();
+
+      const needsSupabaseConnect =
+        !statusData.connection?.connected ||
+        Boolean(statusData.connection?.needs_reconnect) ||
+        !connectedEnv ||
+        wantsProjectChange;
+
+      let supabaseResult = null;
+      if (needsSupabaseConnect) {
+        supabaseResult = await connectSupabaseStep(ctx, auth.token, opts, log);
+      } else if (interactive && !opts.yes && !opts.project) {
+        const keepExisting = await ctx.prompter.confirm(
+          `Use connected Supabase project ${connectedEnv.project_name} (${connectedEnv.project_ref})?`,
+          true,
+        );
+        if (!keepExisting) {
+          supabaseResult = await connectSupabaseStep(ctx, auth.token, opts, log);
+        } else {
+          connectedEnv = await ensureMcpEnabled(ctx, auth.token, connectedEnv, log);
+          supabaseResult = {
+            connected: true,
+            project_ref: connectedEnv.project_ref,
+            project_name: connectedEnv.project_name,
+            environment_id: connectedEnv.id,
+            review_project_id: connectedEnv.review_project_id,
+            postgres_version: connectedEnv.postgres_version,
+            mcp_enabled: connectedEnv.mcp_enabled,
+            mcp_endpoint: statusData.mcp_endpoint,
+          };
+        }
+      } else {
+        connectedEnv = await ensureMcpEnabled(ctx, auth.token, connectedEnv, log);
+        supabaseResult = {
+          connected: true,
+          project_ref: connectedEnv.project_ref,
+          project_name: connectedEnv.project_name,
+          environment_id: connectedEnv.id,
+          review_project_id: connectedEnv.review_project_id,
+          postgres_version: connectedEnv.postgres_version,
+          mcp_enabled: connectedEnv.mcp_enabled,
+          mcp_endpoint: statusData.mcp_endpoint,
+        };
+      }
+
+      let githubResult = null;
+      const existingRepo =
+        !needsSupabaseConnect && connectedEnv?.repository
+          ? {
+              connected: true,
+              review_project_id: connectedEnv.review_project_id,
+              repository: connectedEnv.repository,
+              branch: connectedEnv.branch ?? "main",
+              fix_branch: connectedEnv.fix_branch ?? null,
+              root: connectedEnv.root ?? null,
+            }
+          : null;
+
+      if (opts.skipGithub) {
+        githubResult = { skipped: true };
+      } else if (opts.repo) {
+        githubResult = await connectGitHubStep(
+          ctx,
+          auth.token,
+          supabaseResult.review_project_id,
+          opts,
+          log,
+        );
+      } else if (existingRepo && (!interactive || opts.yes)) {
+        githubResult = existingRepo;
+      } else if (interactive) {
+        const repoPrompt = existingRepo
+          ? `Change linked GitHub repository (currently ${existingRepo.repository}@${existingRepo.branch})?`
+          : "Link a GitHub repository now for static code and migration analysis? (optional)";
+        const shouldLink = await ctx.prompter.confirm(
+          repoPrompt,
+          !existingRepo && Boolean(local.githubRepository),
+        );
+        if (shouldLink) {
+          githubResult = await connectGitHubStep(
+            ctx,
+            auth.token,
+            supabaseResult.review_project_id,
+            opts,
+            log,
+          );
+        } else {
+          githubResult = existingRepo ?? { skipped: true };
+        }
+      } else {
+        githubResult = existingRepo ?? { skipped: true };
+      }
+
+      cloudSummary = {
+        appOrigin,
+        user: statusData.user,
+        workspace: statusData.workspace,
+        supabase: supabaseResult,
+        github: githubResult,
+      };
+    }
+
+    const explicitClients = [...opts.clients];
+    const autoDetected =
+      explicitClients.length > 0 ? [] : detectInstalledClients({ homeDir, cwd, env, pathApi });
+    const targetClients = explicitClients.length > 0 ? explicitClients : autoDetected;
+    const autoDetectedNone = explicitClients.length === 0 && autoDetected.length === 0;
+
+    const configs = [];
+    const skillPaths = [];
+
+    if (autoDetectedNone) {
+      if (!opts.mcpOnly) {
+        const defaultSkillPath =
+          opts.scope === "project"
+            ? pathApi.join(cwd, ".agents", "skills", "supabeast", "SKILL.md")
+            : pathApi.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md");
+        skillPaths.push(defaultSkillPath);
+      }
+    } else {
+      for (const clientId of targetClients) {
+        const target = resolveClientTarget(clientId, {
+          scope: opts.scope,
+          homeDir,
+          cwd,
+          env,
+          pathApi,
+          url: opts.url,
+        });
+        if (!opts.skillOnly) {
+          configs.push(applyClientConfig(target, { dryRun: opts.dryRun, pathApi }));
+        }
+        if (!opts.mcpOnly) {
+          skillPaths.push(target.skillPath);
+        }
+      }
+    }
+
+    const skills = opts.mcpOnly ? [] : installSkillFiles(skillPaths, { dryRun: opts.dryRun, pathApi });
+    const hasErrors = configs.some((c) => c.status === "error");
+
+    const result = {
+      endpoint: opts.url,
+      scope: opts.scope,
+      dryRun: opts.dryRun,
+      targets: targetClients.map((id) => id),
+      targetLabels: targetClients.map((id) => CLIENT_LABELS[id]),
+      autoDetectedNone,
+      configs,
+      skills,
+      hasErrors,
+      ...(cloudSummary ? { cloud: cloudSummary } : {}),
+    };
+
+    if (opts.json) {
+      stdout.write(JSON.stringify(result, null, 2) + "\n");
+    } else {
+      stdout.write(formatInitText(result));
+    }
+
+    return hasErrors ? 1 : 0;
+  } catch (error) {
+    stderr.write(`Error: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+}
+
+function isExecutedDirectly() {
+  if (!process.argv[1]) return false;
+  return import.meta.url === pathToFileURL(process.argv[1]).href;
+}
+
+if (isExecutedDirectly()) {
+  process.exitCode = await runCli(process.argv.slice(2));
 }

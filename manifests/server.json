@@ -3,7 +3,7 @@
   "name": "com.supabeast/supabeast",
   "title": "SupaBeast",
   "description": "Free read-only production PostgreSQL performance diagnosis and verified before/after speedup measurement for Supabase apps and coding agents.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "websiteUrl": "https://supabeast.com",
   "repository": {
     "url": "https://github.com/SupaBeast-Org/supabeast-mcp",
