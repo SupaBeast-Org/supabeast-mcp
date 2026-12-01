@@ -163,7 +163,7 @@ test("runCli falls back cleanly when no clients are detected and protects corrup
     assert.equal(code, 0);
     assert.match(
       out.text(),
-      /No installed Claude Code, Cursor, Codex CLI, Gemini CLI, Antigravity, or OpenCode/,
+      /No installed Claude Code, Cursor, Codex CLI, Gemini CLI, Antigravity, T3 Code, or OpenCode/,
     );
     assert.match(out.text(), /Gemini CLI:\s+gemini mcp add --transport http supabeast/);
     assert.match(out.text(), /cursor:\/\/anysphere\.cursor-deeplink/);
@@ -217,7 +217,66 @@ test("both npm binary entrypoints execute cleanly via node subprocess", async ()
       "codex",
       "gemini",
       "antigravity",
+      "t3",
       "opencode",
     ]);
+  });
+});
+
+test("runCli handles explicit --client t3 cleanly with missing and multi-profile T3 setups", async () => {
+  await withTempWorkspace(async ({ homeDir, cwd }) => {
+    const missingOut = makeCaptureStream();
+    const missingCode = await runCli(["--client", "t3", "--json"], {
+      homeDir,
+      cwd,
+      env: {},
+      stdout: missingOut.stream,
+      stderr: makeCaptureStream().stream,
+    });
+    assert.equal(missingCode, 0);
+    const missingPayload = JSON.parse(missingOut.text());
+    assert.deepEqual(missingPayload.targets, ["t3"]);
+    assert.equal(missingPayload.configs[0].status, "skipped");
+    assert.equal(
+      existsSync(path.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md")),
+      true,
+    );
+
+    const profileA = path.join(homeDir, ".t3", "userdata", "providers", "antigravity", "p1", "config");
+    const profileB = path.join(
+      homeDir,
+      ".t3",
+      "userdata",
+      "providers",
+      "antigravity",
+      "p2",
+      "antigravity-acp",
+    );
+    mkdirSync(profileA, { recursive: true });
+    mkdirSync(profileB, { recursive: true });
+
+    const out = makeCaptureStream();
+    const code = await runCli(["--client", "t3-code"], {
+      homeDir,
+      cwd,
+      env: {},
+      stdout: out.stream,
+      stderr: makeCaptureStream().stream,
+    });
+    assert.equal(code, 0);
+    assert.match(out.text(), /without --local-only.*Bearer token|30-day Bearer token/);
+    assert.deepEqual(
+      JSON.parse(readFileSync(path.join(profileA, "mcp_config.json"), "utf8")),
+      { mcpServers: { supabeast: { serverUrl: DEFAULT_MCP_URL } } },
+    );
+    assert.deepEqual(
+      JSON.parse(
+        readFileSync(
+          path.join(homeDir, ".t3", "userdata", "providers", "antigravity", "p2", "config", "mcp_config.json"),
+          "utf8",
+        ),
+      ),
+      { mcpServers: { supabeast: { serverUrl: DEFAULT_MCP_URL } } },
+    );
   });
 });

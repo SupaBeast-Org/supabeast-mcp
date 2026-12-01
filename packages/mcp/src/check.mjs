@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { inspectClientConfig, resolveClientTarget } from "./clients.mjs";
+import { inspectClientConfig, resolveClientTargets } from "./clients.mjs";
 import {
   AUTH_SERVER_PATH,
   DEFAULT_MCP_URL,
@@ -124,19 +124,22 @@ export function inspectLocalState(options = {}) {
 
   for (const clientId of SUPPORTED_CLIENTS) {
     for (const scope of ["user", "project"]) {
-      const target = resolveClientTarget(clientId, { scope, homeDir, cwd, env, pathApi, url });
-      const configState = inspectClientConfig(target);
-      skillPaths.add(target.skillPath);
-      clients.push({
-        clientId,
-        label: target.label,
-        scope,
-        configPath: target.configPath,
-        configStatus: configState.status,
-        configuredUrl: configState.configuredUrl,
-        skillPath: target.skillPath,
-        skillInstalled: existsSync(target.skillPath),
-      });
+      const targets = resolveClientTargets(clientId, { scope, homeDir, cwd, env, pathApi, url });
+      for (const target of targets) {
+        const configState = inspectClientConfig(target);
+        skillPaths.add(target.skillPath);
+        clients.push({
+          clientId,
+          label: target.label,
+          scope,
+          configPath: target.configPath,
+          configStatus: configState.status,
+          configuredUrl: configState.configuredUrl,
+          authMode: configState.authMode,
+          skillPath: target.skillPath,
+          skillInstalled: existsSync(target.skillPath),
+        });
+      }
     }
   }
 

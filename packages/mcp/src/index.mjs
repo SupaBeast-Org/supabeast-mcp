@@ -9,6 +9,7 @@ import {
   detectInstalledClients,
   renderManualSnippets,
   resolveClientTarget,
+  resolveClientTargets,
 } from "./clients.mjs";
 import {
   buildCursorDeeplink,
@@ -40,6 +41,7 @@ export {
   renderManualSnippets,
   resolveAppOrigin,
   resolveClientTarget,
+  resolveClientTargets,
   validateMcpUrl,
 };
 
@@ -61,7 +63,7 @@ Commands:
   help                  Show this help message
 
 Options:
-  -c, --client <list>   Target clients (claude, cursor, codex, gemini, antigravity, opencode, all)
+  -c, --client <list>   Target clients (claude, cursor, codex, gemini, antigravity, t3, opencode, all)
   -s, --scope <scope>   Config scope: user (default) or project
       --url <url>       Override Remote MCP URL (default: ${DEFAULT_MCP_URL})
       --setup           Run cloud account/project setup even in non-interactive mode
@@ -86,9 +88,11 @@ Options:
 const CLIENT_ALIASES = {
   "gemini-cli": "gemini",
   agy: "antigravity",
+  "t3-code": "t3",
+  t3code: "t3",
 };
 
-function parseClientsFlag(rawValue, set) {
+function parseClientsFlag(rawValue, opts) {
   const parts = rawValue
     .split(",")
     .map((p) => p.trim().toLowerCase())
@@ -99,9 +103,11 @@ function parseClientsFlag(rawValue, set) {
   for (const part of parts) {
     const normalized = CLIENT_ALIASES[part] ?? part;
     if (normalized === "all") {
-      for (const id of SUPPORTED_CLIENTS) set.add(id);
+      opts.selectedAll = true;
+      for (const id of SUPPORTED_CLIENTS) opts.clients.add(id);
     } else if (SUPPORTED_CLIENTS.includes(normalized)) {
-      set.add(normalized);
+      opts.explicitNonAllClients.add(normalized);
+      opts.clients.add(normalized);
     } else {
       throw Error(
         `Unknown client "${part}". Supported clients: ${SUPPORTED_CLIENTS.join(", ")}, all`,
@@ -135,6 +141,8 @@ export function parseCliArgs(argv) {
   const opts = {
     command: "init",
     clients: new Set(),
+    explicitNonAllClients: new Set(),
+    selectedAll: false,
     scope: "user",
     url: DEFAULT_MCP_URL,
     connectTarget: null,
@@ -218,7 +226,7 @@ export function parseCliArgs(argv) {
 
     const clientFlag = matchKeyValueFlag(arg, argv, i, ["-c", "--client"]);
     if (clientFlag.matched) {
-      parseClientsFlag(clientFlag.value, opts.clients);
+      parseClientsFlag(clientFlag.value, opts);
       i += clientFlag.advance;
       continue;
     }
@@ -336,7 +344,8 @@ function formatCheckText(remote, local, cred) {
     lines.push("  (none configured yet — run `npx @supabeast/mcp` or pass `--client <name>`)");
   } else {
     for (const c of configured) {
-      lines.push(`  [${c.configStatus}] ${c.label} (${c.scope}): ${c.configPath}`);
+      const authNote = c.authMode === "bearer" ? ", bearer" : "";
+      lines.push(`  [${c.configStatus}${authNote}] ${c.label} (${c.scope}): ${c.configPath}`);
     }
   }
   lines.push("", "Installed SKILL.md paths:");
@@ -384,7 +393,7 @@ function formatInitText(result) {
 
   if (result.autoDetectedNone) {
     lines.push(
-      "No installed Claude Code, Cursor, Codex CLI, Gemini CLI, Antigravity, or OpenCode config directory was auto-detected.",
+      "No installed Claude Code, Cursor, Codex CLI, Gemini CLI, Antigravity, T3 Code, or OpenCode config directory was auto-detected.",
     );
     if (result.skills.length > 0) {
       lines.push("Companion skill:");
@@ -400,7 +409,7 @@ function formatInitText(result) {
       `  Codex CLI:   ${snippets.codex}`,
       `  Gemini CLI:  ${snippets.gemini}`,
       `  Cursor URL:  ${buildCursorDeeplink(result.endpoint)}`,
-      `  T3 Code URL: ${snippets.t3}`,
+      `  T3 Code URL: ${result.endpoint} (or run with --client t3)`,
     );
   } else {
     if (result.configs.length > 0) {
@@ -408,8 +417,11 @@ function formatInitText(result) {
       for (const cfg of result.configs) {
         if (cfg.status === "error") {
           lines.push(`  [error] ${cfg.label}: ${cfg.path} (${cfg.reason})`);
+        } else if (cfg.status === "skipped") {
+          lines.push(`  [skipped] ${cfg.label}: ${cfg.reason}`);
         } else {
-          lines.push(`  [${formatStatusLabel(cfg.status)}] ${cfg.label}: ${cfg.path}`);
+          const authNote = cfg.authMode === "bearer" ? " (30-day Bearer token configured)" : "";
+          lines.push(`  [${formatStatusLabel(cfg.status)}] ${cfg.label}: ${cfg.path}${authNote}`);
         }
       }
       lines.push("");
@@ -426,11 +438,41 @@ function formatInitText(result) {
     }
   }
 
+  const activeConfigs = result.configs.filter(
+    (c) => c.status !== "skipped" && c.status !== "error",
+  );
+  const hasBearerConfig = activeConfigs.some((c) => c.authMode === "bearer");
+  const hasOAuthConfig = activeConfigs.some((c) => c.authMode !== "bearer");
+  const hasUnauthedHeadless = activeConfigs.some(
+    (c) => (c.clientId === "t3" || c.clientId === "antigravity") && c.authMode !== "bearer",
+  );
+
   if (result.cloud) {
+    if (hasBearerConfig && !hasOAuthConfig) {
+      lines.push(
+        "Next steps:",
+        "  1. Start a new thread/chat in your coding agent (a 30-day read-only Bearer token is configured; revoke anytime at https://app.supabeast.com/connections).",
+        '  2. Ask your agent: "List my top production hotspots with SupaBeast"',
+      );
+    } else if (hasBearerConfig) {
+      lines.push(
+        "Next steps:",
+        "  1. Start a new thread/chat for Bearer-configured agents (T3 Code / Antigravity) and complete the browser OAuth prompt if asked for OAuth agents.",
+        '  2. Ask your agent: "List my top production hotspots with SupaBeast"',
+      );
+    } else {
+      lines.push(
+        "Next steps:",
+        "  1. Open or restart your coding agent and complete the browser OAuth prompt if asked.",
+        '  2. Ask your agent: "List my top production hotspots with SupaBeast"',
+      );
+    }
+  } else if (hasUnauthedHeadless) {
     lines.push(
       "Next steps:",
-      "  1. Open or restart your coding agent and complete the browser OAuth prompt if asked.",
-      '  2. Ask your agent: "List my top production hotspots with SupaBeast"',
+      "  1. Connect your Supabase project at https://app.supabeast.com (if you have not already).",
+      "  2. Run `npx @supabeast/mcp` (without --local-only) to auto-provision a 30-day Bearer token for T3 Code / Antigravity, or generate one at https://app.supabeast.com/connections.",
+      '  3. Ask your agent: "List my top production hotspots with SupaBeast"',
     );
   } else {
     lines.push(
@@ -947,6 +989,36 @@ function renderStatusLines(appOrigin, mcpUrl, statusData, local) {
   return lines;
 }
 
+async function mintMcpBearerToken(ctx, authToken, environmentId, clientLabel) {
+  const rawHost =
+    typeof ctx.hostname === "string"
+      ? ctx.hostname
+      : typeof os.hostname === "function"
+        ? os.hostname()
+        : "";
+  const cleanHost = rawHost.replace(/[\r\n\0]/g, "").trim().slice(0, 32);
+  const clientName = (cleanHost ? `${clientLabel} (${cleanHost})` : clientLabel).slice(0, 80);
+  const res = await cliRequest({
+    appOrigin: ctx.appOrigin,
+    path: "/api/cli/mcp/token",
+    method: "POST",
+    token: authToken,
+    fetchImpl: ctx.fetchImpl,
+    body: {
+      environment_id: environmentId,
+      client_name: clientName,
+      replace_existing: true,
+    },
+  });
+  if (!res.ok || !res.data?.token) {
+    throw Error(res.data?.error || `Failed to mint MCP connection token (${res.status})`);
+  }
+  return {
+    token: res.data.token,
+    expiresAt: res.data.expires_at ?? null,
+  };
+}
+
 /** Run the SupaBeast CLI entrypoint with injectable IO/env options and return process exit code. */
 export async function runCli(argv = process.argv.slice(2), options = {}) {
   const {
@@ -954,6 +1026,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
     homeDir = os.homedir(),
     env = process.env,
     platform = process.platform,
+    hostname,
     pathApi = path,
     stdin = process.stdin,
     stdout = process.stdout,
@@ -994,6 +1067,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
     homeDir,
     env,
     platform,
+    hostname,
     pathApi,
     stdin,
     stdout,
@@ -1200,10 +1274,14 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
 
     // Default command: `init`
     let cloudSummary = null;
+    let cloudAuthToken = null;
+    let cloudEnvironmentId = null;
+    let cloudMcpEnabled = false;
     if (shouldRunCloudSetup(opts, interactive)) {
       log("[1/4] Account sign-in");
       const auth = await ensureAuthenticated(ctx, opts, log);
       const statusData = await maybeSwitchWorkspace(ctx, auth.token, auth.statusData, opts, log);
+      cloudAuthToken = auth.token;
 
       log("\n[2/4] Supabase project & Remote MCP");
       let connectedEnv = findPreferredEnvironment(statusData, opts, local);
@@ -1306,6 +1384,10 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
         githubResult = existingRepo ?? { skipped: true };
       }
 
+      cloudAuthToken = auth.token;
+      cloudEnvironmentId = supabaseResult?.environment_id ?? null;
+      cloudMcpEnabled = Boolean(supabaseResult?.mcp_enabled);
+
       cloudSummary = {
         appOrigin,
         user: statusData.user,
@@ -1321,6 +1403,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
       explicitClients.length > 0 ? [] : detectInstalledClients({ homeDir, cwd, env, pathApi });
     const targetClients = explicitClients.length > 0 ? explicitClients : autoDetected;
     const autoDetectedNone = explicitClients.length === 0 && autoDetected.length === 0;
+    const BEARER_AUTH_CLIENTS = new Set(["antigravity", "t3"]);
 
     const configs = [];
     const skillPaths = [];
@@ -1335,7 +1418,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
       }
     } else {
       for (const clientId of targetClients) {
-        const target = resolveClientTarget(clientId, {
+        const discoveredTargets = resolveClientTargets(clientId, {
           scope: opts.scope,
           homeDir,
           cwd,
@@ -1343,11 +1426,67 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
           pathApi,
           url: opts.url,
         });
-        if (!opts.skillOnly) {
-          configs.push(applyClientConfig(target, { dryRun: opts.dryRun, pathApi }));
+
+        if (discoveredTargets.length === 0) {
+          if (opts.explicitNonAllClients.has(clientId)) {
+            const t3UserdataDir =
+              typeof env?.T3_USERDATA_DIR === "string" && env.T3_USERDATA_DIR.trim()
+                ? env.T3_USERDATA_DIR.trim()
+                : pathApi.join(homeDir, ".t3", "userdata");
+            configs.push({
+              clientId,
+              label: CLIENT_LABELS[clientId],
+              scope: opts.scope,
+              path: pathApi.join(t3UserdataDir, "providers", "antigravity"),
+              status: "skipped",
+              reason:
+                "No T3 Code Antigravity profile found. Open T3 Code with Antigravity once first, then re-run.",
+            });
+            if (!opts.mcpOnly) {
+              skillPaths.push(pathApi.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md"));
+            }
+          }
+          continue;
         }
-        if (!opts.mcpOnly) {
-          skillPaths.push(target.skillPath);
+
+        let bearerToken;
+        if (
+          !opts.skillOnly &&
+          !opts.dryRun &&
+          opts.scope === "user" &&
+          BEARER_AUTH_CLIENTS.has(clientId) &&
+          cloudAuthToken &&
+          cloudEnvironmentId &&
+          cloudMcpEnabled
+        ) {
+          const minted = await mintMcpBearerToken(
+            ctx,
+            cloudAuthToken,
+            cloudEnvironmentId,
+            CLIENT_LABELS[clientId],
+          );
+          bearerToken = minted.token;
+        }
+
+        const targets = bearerToken
+          ? resolveClientTargets(clientId, {
+              scope: opts.scope,
+              homeDir,
+              cwd,
+              env,
+              pathApi,
+              url: opts.url,
+              bearerToken,
+            })
+          : discoveredTargets;
+
+        for (const target of targets) {
+          if (!opts.skillOnly) {
+            configs.push(applyClientConfig(target, { dryRun: opts.dryRun, pathApi, platform }));
+          }
+          if (!opts.mcpOnly) {
+            skillPaths.push(target.skillPath);
+          }
         }
       }
     }

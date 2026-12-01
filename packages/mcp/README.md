@@ -16,6 +16,7 @@ npx @supabeast/mcp --client cursor
 npx @supabeast/mcp --client codex
 npx @supabeast/mcp --client gemini
 npx @supabeast/mcp --client antigravity
+npx @supabeast/mcp --client t3
 npx @supabeast/mcp --client opencode
 ```
 
