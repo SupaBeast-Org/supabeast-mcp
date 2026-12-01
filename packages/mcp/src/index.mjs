@@ -800,33 +800,21 @@ async function connectGitHubStep(ctx, token, reviewProjectId, args, log, existin
   const sameExistingRepo =
     Boolean(existingRepo?.repository) &&
     existingRepo.repository.toLowerCase() === selected.full_name?.toLowerCase();
-  const hadCustomExistingFix =
-    sameExistingRepo &&
-    Boolean(existingRepo?.fix_branch) &&
-    existingRepo.fix_branch !== existingRepo.branch;
 
   let branch =
     args.branch ??
     (sameExistingRepo ? existingRepo.branch : null) ??
     selected.default_branch ??
     "main";
-  let fixBranch =
-    args.fixBranch ??
-    (sameExistingRepo ? existingRepo.fix_branch : null) ??
-    branch;
-  let root =
-    args.root ??
-    (sameExistingRepo ? existingRepo.root : "") ??
-    "";
+  const explicitFixBranch = typeof args.fixBranch === "string" && args.fixBranch.trim()
+    ? args.fixBranch.trim()
+    : null;
+  const explicitRoot = args.root !== null ? normalizeRootInput(args.root) : null;
 
   const interactiveBranchSetup = Boolean(ctx.interactive && !args.yes);
-  const needsBranchPrompt =
-    interactiveBranchSetup && (!args.branch || !args.fixBranch || args.root === null);
-  if (needsBranchPrompt) {
+  if (interactiveBranchSetup && !args.branch) {
     log(
-      `\nConfigure branches for ${selected.full_name}:\n` +
-        `  - Deployed branch: the branch running against your connected database so findings match live queries and schema (usually ${selected.default_branch ?? "main"}).\n` +
-        "  - Fix PR branch: the trunk/integration branch where fix PRs should be opened (e.g. staging or develop if PRs merge there before releasing to production).\n",
+      `\nSupaBeast reads the deployed branch of ${selected.full_name} (read-only) to correlate live queries with your code and enable finding rechecks.\n`,
     );
   }
 
@@ -834,35 +822,12 @@ async function connectGitHubStep(ctx, token, reviewProjectId, args, log, existin
   let retrying = false;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    if (interactiveBranchSetup) {
-      if (!args.branch || retrying) {
-        const enteredBranch = await ctx.prompter.input(
-          "Branch deployed to your connected database",
-          branch,
-        );
-        branch = enteredBranch.trim() || branch;
-      }
-      if (!args.fixBranch || retrying) {
-        const defaultFix = retrying || hadCustomExistingFix ? fixBranch : branch;
-        const fixHint =
-          branch === "staging"
-            ? `press Enter for ${branch}`
-            : `e.g. staging, or press Enter for ${branch}`;
-        const enteredFix = await ctx.prompter.input(
-          `Branch where fix PRs should be opened (${fixHint})`,
-          defaultFix,
-        );
-        fixBranch = enteredFix.trim() || defaultFix;
-      }
-      if (args.root === null || retrying) {
-        const enteredRoot = await ctx.prompter.input(
-          "Repository subdirectory (optional, press Enter for repo root)",
-          root,
-        );
-        root = normalizeRootInput(enteredRoot);
-      }
-    } else {
-      root = normalizeRootInput(root);
+    if (interactiveBranchSetup && (!args.branch || retrying)) {
+      const enteredBranch = await ctx.prompter.input(
+        "Branch deployed to your connected database",
+        branch,
+      );
+      branch = enteredBranch.trim() || branch;
     }
 
     const selectRes = await cliRequest({
@@ -876,8 +841,8 @@ async function connectGitHubStep(ctx, token, reviewProjectId, args, log, existin
         code_verifier: flow.verifier,
         repository_id: selected.id,
         branch,
-        ...(fixBranch ? { fix_branch: fixBranch } : {}),
-        ...(root ? { root } : sameExistingRepo && existingRepo?.root ? { root: "" } : {}),
+        ...(explicitFixBranch ? { fix_branch: explicitFixBranch } : {}),
+        ...(explicitRoot ? { root: explicitRoot } : {}),
       },
     });
     if (selectRes.ok && selectRes.data) {
@@ -894,10 +859,10 @@ async function connectGitHubStep(ctx, token, reviewProjectId, args, log, existin
     ) {
       log(
         selectRes.data?.error ||
-          `GitHub could not verify those branch settings (${selectRes.status}).`,
+          `GitHub could not verify branch "${branch}" (${selectRes.status}).`,
       );
       const shouldRetry = await ctx.prompter.confirm(
-        "Try different branch or subdirectory settings?",
+        "Try a different branch name?",
         true,
       );
       if (shouldRetry) {

@@ -1086,7 +1086,7 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
       }
     }
 
-    // 17. Interactive `init` guides deployed branch vs fix PR branch (and status prints both)
+    // 17. Interactive `init` asks only read-only deployed branch (defaulting to repo default), preserving optional `--fix-branch` flag
     {
       mock.state.environments[0].repository = null;
       mock.state.environments[0].branch = null;
@@ -1097,11 +1097,7 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
 
       const streams = captureStreams();
       const confirmAnswers = [true, true, true]; // keep Supabase -> link GitHub -> link local repo
-      const inputAnswers = [
-        (def) => def, // accept default "main" even though local .git/HEAD is "staging"
-        () => "staging", // fix PR target / trunk branch
-        () => "", // repo root
-      ];
+      const askedInputs = [];
       const code = await runCli(
         ["init", "--open", "--client", "cursor", "--scope", "project", "--url", mcpUrl],
         {
@@ -1117,25 +1113,49 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
           isInteractiveImpl: () => true,
           createPrompterImpl: () => ({
             confirm: async () => confirmAnswers.shift() ?? false,
-            input: async (_q, def) => (inputAnswers.shift() ?? ((d) => d))(def),
+            input: async (q, def) => {
+              askedInputs.push(q);
+              return def;
+            },
             select: async (_q, items) => items[0].value,
           }),
         },
       );
       assert.equal(code, 0, streams.getErr());
-      assert.match(streams.getOut(), /Deployed branch: the branch running against your connected database/);
-      assert.match(streams.getOut(), /Fix PR branch: the trunk\/integration branch where fix PRs should be opened/);
+      assert.match(
+        streams.getOut(),
+        /SupaBeast reads the deployed branch of acme-org\/web-app \(read-only\)/,
+      );
+      assert.deepEqual(askedInputs, ["Branch deployed to your connected database"]);
       assert.deepEqual(mock.state.githubSelectCalls, [
         {
           flow_id: mock.state.githubSelectCalls[0]?.flow_id,
           code_verifier: mock.state.githubSelectCalls[0]?.code_verifier,
           repository_id: 101,
           branch: "main",
-          fix_branch: "staging",
         },
       ]);
+      assert.equal(Object.hasOwn(mock.state.githubSelectCalls[0], "fix_branch"), false);
       assert.equal(Object.hasOwn(mock.state.githubSelectCalls[0], "root"), false);
-      assert.match(streams.getOut(), /acme-org\/web-app \(deployed: main, fix PRs -> staging\)/);
+      assert.match(streams.getOut(), /acme-org\/web-app \(branch: main\)/);
+
+      // Verify `status` still renders split `deployed:` + `fix PRs ->` when `--fix-branch` is explicitly set
+      const flagStreams = captureStreams();
+      const flagCode = await runCli(
+        ["connect", "github", "--open", "--branch", "main", "--fix-branch", "staging", "--url", mcpUrl],
+        {
+          cwd,
+          homeDir,
+          env,
+          platform: "darwin",
+          stdout: flagStreams.stdout,
+          stderr: flagStreams.stderr,
+          pollIntervalMs: 10,
+          timeoutMs: 5_000,
+          openBrowserImpl: openAndFollow,
+        },
+      );
+      assert.equal(flagCode, 0, flagStreams.getErr());
 
       const statusStreams = captureStreams();
       const statusCode = await runCli(["status", "--url", mcpUrl], {
@@ -1166,14 +1186,7 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
 
       const streams = captureStreams();
       const confirmAnswers = [true, true]; // accept local repo -> retry on 400
-      const inputAnswers = [
-        "typo-branch",
-        "staging",
-        "",
-        "main",
-        "staging",
-        "",
-      ];
+      const inputAnswers = ["typo-branch", "main"];
       try {
         const code = await runCli(["connect", "github", "--open", "--url", mcpUrl], {
           cwd,
@@ -1196,9 +1209,8 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
         assert.equal(mock.state.githubStartCalls, 1);
         assert.equal(mock.state.githubSelectCalls.length, 1);
         assert.equal(mock.state.githubSelectCalls[0].branch, "main");
-        assert.equal(mock.state.githubSelectCalls[0].fix_branch, "staging");
         assert.match(streams.getOut(), /Branch "typo-branch" was not found on GitHub\./);
-        assert.match(streams.getOut(), /acme-org\/web-app \(deployed: main, fix PRs -> staging\)/);
+        assert.match(streams.getOut(), /acme-org\/web-app \(branch: main\)/);
       } finally {
         mock.state.onGithubSelect = null;
       }
