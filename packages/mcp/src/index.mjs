@@ -61,7 +61,7 @@ Commands:
   help                  Show this help message
 
 Options:
-  -c, --client <list>   Target clients (claude, cursor, codex, opencode, all)
+  -c, --client <list>   Target clients (claude, cursor, codex, gemini, antigravity, opencode, all)
   -s, --scope <scope>   Config scope: user (default) or project
       --url <url>       Override Remote MCP URL (default: ${DEFAULT_MCP_URL})
       --setup           Run cloud account/project setup even in non-interactive mode
@@ -83,6 +83,11 @@ Options:
   -h, --help            Show this help message
 `;
 
+const CLIENT_ALIASES = {
+  "gemini-cli": "gemini",
+  agy: "antigravity",
+};
+
 function parseClientsFlag(rawValue, set) {
   const parts = rawValue
     .split(",")
@@ -92,10 +97,11 @@ function parseClientsFlag(rawValue, set) {
     throw Error("--client requires at least one client name");
   }
   for (const part of parts) {
-    if (part === "all") {
+    const normalized = CLIENT_ALIASES[part] ?? part;
+    if (normalized === "all") {
       for (const id of SUPPORTED_CLIENTS) set.add(id);
-    } else if (SUPPORTED_CLIENTS.includes(part)) {
-      set.add(part);
+    } else if (SUPPORTED_CLIENTS.includes(normalized)) {
+      set.add(normalized);
     } else {
       throw Error(
         `Unknown client "${part}". Supported clients: ${SUPPORTED_CLIENTS.join(", ")}, all`,
@@ -378,7 +384,7 @@ function formatInitText(result) {
 
   if (result.autoDetectedNone) {
     lines.push(
-      "No installed Claude Code, Cursor, Codex CLI, or OpenCode config directory was auto-detected.",
+      "No installed Claude Code, Cursor, Codex CLI, Gemini CLI, Antigravity, or OpenCode config directory was auto-detected.",
     );
     if (result.skills.length > 0) {
       lines.push("Companion skill:");
@@ -392,6 +398,7 @@ function formatInitText(result) {
       "Connect your client using one of these snippets (or re-run with --client <name>):",
       `  Claude Code: ${snippets.claude}`,
       `  Codex CLI:   ${snippets.codex}`,
+      `  Gemini CLI:  ${snippets.gemini}`,
       `  Cursor URL:  ${buildCursorDeeplink(result.endpoint)}`,
       `  T3 Code URL: ${snippets.t3}`,
     );

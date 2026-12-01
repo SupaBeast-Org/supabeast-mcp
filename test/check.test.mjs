@@ -79,7 +79,7 @@ test("runCli check subcommand reports remote health and local installation statu
   mkdirSync(cwd, { recursive: true });
 
   try {
-    await runCli(["--client", "claude"], {
+    await runCli(["--client", "claude,gemini,antigravity"], {
       homeDir,
       cwd,
       env: {},
@@ -99,11 +99,18 @@ test("runCli check subcommand reports remote health and local installation statu
     assert.equal(code, 0);
     const parsed = JSON.parse(out.text());
     assert.equal(parsed.remote.ok, true);
-    const claudeUser = parsed.local.clients.find(
-      (c) => c.clientId === "claude" && c.scope === "user",
-    );
-    assert.equal(claudeUser.configStatus, "configured");
-    assert.equal(claudeUser.skillInstalled, true);
+    for (const id of ["claude", "gemini", "antigravity"]) {
+      const clientUser = parsed.local.clients.find(
+        (c) => c.clientId === id && c.scope === "user",
+      );
+      assert.equal(clientUser.configStatus, "configured");
+      assert.equal(
+        clientUser.configuredUrl,
+        "https://app.supabeast.com/mcp",
+        `Expected configuredUrl for ${id}`,
+      );
+      assert.equal(clientUser.skillInstalled, true);
+    }
 
     const failCode = await runCli(["--check"], {
       homeDir,

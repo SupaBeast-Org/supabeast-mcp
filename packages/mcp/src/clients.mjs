@@ -75,6 +75,7 @@ export function resolveClientTarget(clientId, options = {}) {
       scope,
       format: "json",
       rootKey: "mcpServers",
+      urlKey: "url",
       entry: { type: "http", url },
       configPath: isProject
         ? pathApi.join(cwd, ".mcp.json")
@@ -91,6 +92,7 @@ export function resolveClientTarget(clientId, options = {}) {
       scope,
       format: "json",
       rootKey: "mcpServers",
+      urlKey: "url",
       entry: { url },
       configPath: isProject
         ? pathApi.join(cwd, ".cursor", "mcp.json")
@@ -106,6 +108,7 @@ export function resolveClientTarget(clientId, options = {}) {
       label: CLIENT_LABELS[clientId],
       scope,
       format: "toml",
+      urlKey: "url",
       entry: { url },
       configPath: isProject
         ? pathApi.join(cwd, ".codex", "config.toml")
@@ -115,12 +118,47 @@ export function resolveClientTarget(clientId, options = {}) {
         : pathApi.join(homeDir, ".agents", "skills", "supabeast", "SKILL.md"),
     };
   }
+  if (clientId === "gemini") {
+    return {
+      clientId,
+      label: CLIENT_LABELS[clientId],
+      scope,
+      format: "json",
+      rootKey: "mcpServers",
+      urlKey: "httpUrl",
+      entry: { httpUrl: url },
+      configPath: isProject
+        ? pathApi.join(cwd, ".gemini", "settings.json")
+        : pathApi.join(homeDir, ".gemini", "settings.json"),
+      skillPath: isProject
+        ? pathApi.join(cwd, ".gemini", "skills", "supabeast", "SKILL.md")
+        : pathApi.join(homeDir, ".gemini", "skills", "supabeast", "SKILL.md"),
+    };
+  }
+  if (clientId === "antigravity") {
+    return {
+      clientId,
+      label: CLIENT_LABELS[clientId],
+      scope,
+      format: "json",
+      rootKey: "mcpServers",
+      urlKey: "serverUrl",
+      entry: { serverUrl: url },
+      configPath: isProject
+        ? pathApi.join(cwd, ".agents", "mcp_config.json")
+        : pathApi.join(homeDir, ".gemini", "config", "mcp_config.json"),
+      skillPath: isProject
+        ? pathApi.join(cwd, ".agents", "skills", "supabeast", "SKILL.md")
+        : pathApi.join(homeDir, ".gemini", "config", "skills", "supabeast", "SKILL.md"),
+    };
+  }
   return {
     clientId,
     label: CLIENT_LABELS[clientId],
     scope,
     format: "json",
     rootKey: "mcp",
+    urlKey: "url",
     entry: { type: "remote", url },
     configPath: isProject
       ? pathApi.join(cwd, "opencode.json")
@@ -151,6 +189,24 @@ export function detectInstalledClients(options = {}) {
   }
   if (existsSync(codexHome) || existsSync(pathApi.join(cwd, ".codex"))) {
     detected.push("codex");
+  }
+  if (
+    existsSync(pathApi.join(homeDir, ".gemini", "settings.json")) ||
+    existsSync(pathApi.join(homeDir, ".gemini", "oauth_creds.json")) ||
+    existsSync(pathApi.join(homeDir, ".gemini", "google_accounts.json")) ||
+    existsSync(pathApi.join(homeDir, ".gemini", "mcp-oauth-tokens.json")) ||
+    existsSync(pathApi.join(homeDir, ".gemini", "skills")) ||
+    existsSync(pathApi.join(cwd, ".gemini"))
+  ) {
+    detected.push("gemini");
+  }
+  if (
+    existsSync(pathApi.join(homeDir, ".gemini", "config")) ||
+    existsSync(pathApi.join(homeDir, ".gemini", "antigravity")) ||
+    existsSync(pathApi.join(homeDir, ".gemini", "antigravity-cli")) ||
+    existsSync(pathApi.join(cwd, ".agents", "mcp_config.json"))
+  ) {
+    detected.push("antigravity");
   }
   if (
     existsSync(pathApi.join(xdgConfigHome, "opencode")) ||
@@ -335,7 +391,11 @@ export function inspectClientConfig(target) {
   if (!isPlainObject(parsed)) return { status: "invalid", configuredUrl: null };
   const entry = isPlainObject(parsed[target.rootKey]) ? parsed[target.rootKey].supabeast : null;
   if (!isPlainObject(entry)) return { status: "missing", configuredUrl: null };
-  const configuredUrl = typeof entry.url === "string" ? entry.url : null;
+  const configuredUrl = (() => {
+    const urlKey = target.urlKey ?? "url";
+    if (typeof entry[urlKey] === "string") return entry[urlKey];
+    return typeof entry.url === "string" ? entry.url : null;
+  })();
   const desiredKeys = Object.keys(target.entry);
   const matches =
     Object.keys(entry).length === desiredKeys.length &&
@@ -349,6 +409,8 @@ export function renderManualSnippets(mcpUrl = DEFAULT_MCP_URL) {
     claude: `claude mcp add --transport http supabeast ${mcpUrl}`,
     cursor: JSON.stringify({ mcpServers: { supabeast: { url: mcpUrl } } }, null, 2),
     codex: `codex mcp add supabeast --url ${mcpUrl}`,
+    gemini: `gemini mcp add --transport http supabeast ${mcpUrl}`,
+    antigravity: JSON.stringify({ mcpServers: { supabeast: { serverUrl: mcpUrl } } }, null, 2),
     opencode: JSON.stringify({ mcp: { supabeast: { type: "remote", url: mcpUrl } } }, null, 2),
     t3: mcpUrl,
   };

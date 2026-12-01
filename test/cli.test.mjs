@@ -76,10 +76,41 @@ test("runCli configures all clients, deduplicates shared skills, and honors dry-
     });
     assert.equal(dryCode, 0, dryErr.text());
     const dryJson = JSON.parse(dryOut.text());
-    assert.equal(dryJson.configs.length, 4);
-    assert.equal(dryJson.skills.length, 3);
+    assert.equal(dryJson.configs.length, 6);
+    assert.equal(dryJson.skills.length, 5);
     assert.ok(dryJson.configs.every((c) => c.status === "would_created"));
     assert.equal(existsSync(path.join(homeDir, ".claude.json")), false);
+
+    const googleOut = makeCaptureStream();
+    const googleErr = makeCaptureStream();
+    const googleCode = await runCli(["--client", "gemini-cli,agy", "--json"], {
+      homeDir,
+      cwd,
+      env: {},
+      stdout: googleOut.stream,
+      stderr: googleErr.stream,
+    });
+    assert.equal(googleCode, 0, googleErr.text());
+    const googlePayload = JSON.parse(googleOut.text());
+    assert.deepEqual(googlePayload.targets, ["gemini", "antigravity"]);
+    assert.equal(googlePayload.configs.length, 2);
+    assert.equal(googlePayload.skills.length, 2);
+    assert.deepEqual(
+      JSON.parse(readFileSync(path.join(homeDir, ".gemini", "settings.json"), "utf8")),
+      { mcpServers: { supabeast: { httpUrl: DEFAULT_MCP_URL } } },
+    );
+    assert.deepEqual(
+      JSON.parse(readFileSync(path.join(homeDir, ".gemini", "config", "mcp_config.json"), "utf8")),
+      { mcpServers: { supabeast: { serverUrl: DEFAULT_MCP_URL } } },
+    );
+    assert.equal(
+      existsSync(path.join(homeDir, ".gemini", "skills", "supabeast", "SKILL.md")),
+      true,
+    );
+    assert.equal(
+      existsSync(path.join(homeDir, ".gemini", "config", "skills", "supabeast", "SKILL.md")),
+      true,
+    );
 
     const out = makeCaptureStream();
     const err = makeCaptureStream();
@@ -130,7 +161,11 @@ test("runCli falls back cleanly when no clients are detected and protects corrup
       stderr: makeCaptureStream().stream,
     });
     assert.equal(code, 0);
-    assert.match(out.text(), /No installed Claude Code, Cursor, Codex CLI, or OpenCode/);
+    assert.match(
+      out.text(),
+      /No installed Claude Code, Cursor, Codex CLI, Gemini CLI, Antigravity, or OpenCode/,
+    );
+    assert.match(out.text(), /Gemini CLI:\s+gemini mcp add --transport http supabeast/);
     assert.match(out.text(), /cursor:\/\/anysphere\.cursor-deeplink/);
     assert.match(out.text(), /T3 Code URL: https:\/\/app\.supabeast\.com\/mcp/);
     assert.equal(
@@ -176,6 +211,13 @@ test("both npm binary entrypoints execute cleanly via node subprocess", async ()
     );
     assert.equal(dry.status, 0, dry.stderr);
     const parsed = JSON.parse(dry.stdout);
-    assert.deepEqual(parsed.targets, ["claude", "cursor", "codex", "opencode"]);
+    assert.deepEqual(parsed.targets, [
+      "claude",
+      "cursor",
+      "codex",
+      "gemini",
+      "antigravity",
+      "opencode",
+    ]);
   });
 });

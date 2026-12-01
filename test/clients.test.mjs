@@ -62,6 +62,51 @@ test("resolveClientTarget builds user, project, env-override, and Windows paths"
   assert.equal(projClaude.configPath, "/work/app/.mcp.json");
   assert.equal(projClaude.skillPath, "/work/app/.claude/skills/supabeast/SKILL.md");
   assert.deepEqual(projClaude.entry, { type: "http", url: DEFAULT_MCP_URL });
+
+  const userGemini = resolveClientTarget("gemini", {
+    scope: "user",
+    homeDir: "/home/dev",
+    cwd: "/work/app",
+    pathApi: path.posix,
+  });
+  assert.equal(userGemini.configPath, "/home/dev/.gemini/settings.json");
+  assert.equal(userGemini.skillPath, "/home/dev/.gemini/skills/supabeast/SKILL.md");
+  assert.deepEqual(userGemini.entry, { httpUrl: DEFAULT_MCP_URL });
+
+  const projGemini = resolveClientTarget("gemini", {
+    scope: "project",
+    homeDir: "/home/dev",
+    cwd: "/work/app",
+    pathApi: path.posix,
+  });
+  assert.equal(projGemini.configPath, "/work/app/.gemini/settings.json");
+  assert.equal(projGemini.skillPath, "/work/app/.gemini/skills/supabeast/SKILL.md");
+
+  const winAntigravity = resolveClientTarget("antigravity", {
+    scope: "user",
+    homeDir: "C:\\Users\\dev",
+    cwd: "C:\\work\\app",
+    pathApi: path.win32,
+  });
+  assert.equal(
+    winAntigravity.configPath,
+    "C:\\Users\\dev\\.gemini\\config\\mcp_config.json",
+  );
+  assert.equal(
+    winAntigravity.skillPath,
+    "C:\\Users\\dev\\.gemini\\config\\skills\\supabeast\\SKILL.md",
+  );
+  assert.deepEqual(winAntigravity.entry, { serverUrl: DEFAULT_MCP_URL });
+
+  const projAntigravity = resolveClientTarget("antigravity", {
+    scope: "project",
+    homeDir: "/home/dev",
+    cwd: "/work/app",
+    pathApi: path.posix,
+  });
+  assert.equal(projAntigravity.configPath, "/work/app/.agents/mcp_config.json");
+  assert.equal(projAntigravity.skillPath, "/work/app/.agents/skills/supabeast/SKILL.md");
+  assert.deepEqual(projAntigravity.entry, { serverUrl: DEFAULT_MCP_URL });
 });
 
 test("mergeJsonMcpConfig merges cleanly, stays idempotent, and refuses malformed JSON", () => {
@@ -202,5 +247,66 @@ test("applyClientConfig and detectInstalledClients work safely on disk", () => {
     const okRes = applyClientConfig(codexUser);
     assert.equal(okRes.status, "created");
     assert.equal(inspectClientConfig(codexUser).status, "configured");
+  });
+});
+
+test("detectInstalledClients isolates Gemini CLI vs Antigravity and preserves config siblings", () => {
+  withTempWorkspace(({ homeDir, cwd }) => {
+    // Shared workspace .agents/skills without mcp_config.json does not falsely trigger Antigravity.
+    mkdirSync(path.join(cwd, ".agents", "skills"), { recursive: true });
+    assert.deepEqual(detectInstalledClients({ homeDir, cwd, env: {} }), []);
+
+    // Antigravity-only layout (~/.gemini/config) detects Antigravity without Gemini CLI.
+    mkdirSync(path.join(homeDir, ".gemini", "config"), { recursive: true });
+    assert.deepEqual(detectInstalledClients({ homeDir, cwd, env: {} }), ["antigravity"]);
+
+    const agyUser = resolveClientTarget("antigravity", { scope: "user", homeDir, cwd });
+    writeFileSync(
+      agyUser.configPath,
+      JSON.stringify({ mcpServers: { other: { command: "npx" } } }, null, 2),
+      "utf8",
+    );
+    const agyApplied = applyClientConfig(agyUser);
+    assert.equal(agyApplied.status, "updated");
+    assert.equal(applyClientConfig(agyUser).status, "unchanged");
+    assert.deepEqual(inspectClientConfig(agyUser), {
+      status: "configured",
+      configuredUrl: DEFAULT_MCP_URL,
+    });
+    assert.deepEqual(JSON.parse(readFileSync(agyUser.configPath, "utf8")), {
+      mcpServers: {
+        other: { command: "npx" },
+        supabeast: { serverUrl: DEFAULT_MCP_URL },
+      },
+    });
+  });
+
+  withTempWorkspace(({ homeDir, cwd }) => {
+    // Gemini-only layout (~/.gemini/settings.json) detects Gemini CLI without Antigravity.
+    const geminiUser = resolveClientTarget("gemini", { scope: "user", homeDir, cwd });
+    mkdirSync(path.dirname(geminiUser.configPath), { recursive: true });
+    writeFileSync(
+      geminiUser.configPath,
+      JSON.stringify({ theme: "Default", mcpServers: {} }, null, 2),
+      "utf8",
+    );
+    assert.deepEqual(detectInstalledClients({ homeDir, cwd, env: {} }), ["gemini"]);
+
+    const geminiApplied = applyClientConfig(geminiUser);
+    assert.equal(geminiApplied.status, "updated");
+    assert.equal(applyClientConfig(geminiUser).status, "unchanged");
+    assert.deepEqual(inspectClientConfig(geminiUser), {
+      status: "configured",
+      configuredUrl: DEFAULT_MCP_URL,
+    });
+    assert.deepEqual(JSON.parse(readFileSync(geminiUser.configPath, "utf8")), {
+      theme: "Default",
+      mcpServers: { supabeast: { httpUrl: DEFAULT_MCP_URL } },
+    });
+
+    // Adding workspace Antigravity mcp_config.json detects both without false overlap.
+    mkdirSync(path.join(cwd, ".agents"), { recursive: true });
+    writeFileSync(path.join(cwd, ".agents", "mcp_config.json"), "{}", "utf8");
+    assert.deepEqual(detectInstalledClients({ homeDir, cwd, env: {} }), ["gemini", "antigravity"]);
   });
 });
