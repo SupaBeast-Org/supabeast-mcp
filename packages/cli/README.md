@@ -1,6 +1,6 @@
 # supabeast
 
-One-command CLI wrapper for [`@supabeast/mcp`](https://www.npmjs.com/package/@supabeast/mcp) to sign in to SupaBeast, connect your Supabase project, optionally link GitHub, enable the free, read-only **SupaBeast Remote MCP** (`https://app.supabeast.com/mcp`), and install the companion `SKILL.md` workflow.
+One-command CLI wrapper for [`@supabeast/mcp`](https://www.npmjs.com/package/@supabeast/mcp) to sign in to SupaBeast (press Enter to open your default browser or copy/paste the portable link into any local or remote browser), connect your Supabase project, optionally link GitHub, enable the free, read-only **SupaBeast Remote MCP** (`https://app.supabeast.com/mcp`), and install the companion `SKILL.md` workflow.
 
 ## Quick Start
 

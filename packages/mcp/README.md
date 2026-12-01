@@ -1,6 +1,6 @@
 # @supabeast/mcp
 
-Zero-dependency CLI to sign in to SupaBeast, connect your Supabase project, optionally link GitHub, enable the free, read-only **SupaBeast Remote MCP** (`https://app.supabeast.com/mcp`), configure coding agents, and install the companion `SKILL.md` workflow.
+Zero-dependency CLI to sign in to SupaBeast (press Enter to open your default browser or copy/paste the portable link into any local or remote browser), connect your Supabase project, optionally link GitHub, enable the free, read-only **SupaBeast Remote MCP** (`https://app.supabeast.com/mcp`), configure coding agents, and install the companion `SKILL.md` workflow.
 
 ## Quick Start
 

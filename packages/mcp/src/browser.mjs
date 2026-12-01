@@ -17,9 +17,42 @@ const CALLBACK_PAGE_ERROR = `<!doctype html>
 <p>You can close this browser tab and check your terminal.</p>
 </body>`;
 
-/** Best-effort launch of the system browser for an HTTPS authorization URL. */
+function isWsl(env = process.env) {
+  return Boolean(env?.WSL_DISTRO_NAME?.trim() || env?.WSL_INTEROP?.trim());
+}
+
+/** Detect SSH, CI, container, or headless environments without a usable local browser. */
+export function isHeadlessOrRemote(options = {}) {
+  const { env = process.env, platform = process.platform } = options;
+  if (typeof env?.BROWSER === "string" && env.BROWSER.trim().toLowerCase() === "none") {
+    return true;
+  }
+  const remoteFlags = [
+    "SSH_CONNECTION",
+    "SSH_CLIENT",
+    "SSH_TTY",
+    "CI",
+    "GITHUB_ACTIONS",
+    "CODESPACES",
+    "CLOUD_SHELL",
+  ];
+  for (const key of remoteFlags) {
+    if (typeof env?.[key] === "string" && env[key].trim()) {
+      return true;
+    }
+  }
+  if (platform === "linux") {
+    const hasDisplay = Boolean(env?.DISPLAY?.trim() || env?.WAYLAND_DISPLAY?.trim());
+    if (!hasDisplay && !isWsl(env)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Best-effort launch of the system browser (or Windows host browser under WSL) for an auth URL. */
 export function openBrowser(url, options = {}) {
-  const { platform = process.platform, spawnImpl = spawn } = options;
+  const { platform = process.platform, env = process.env, spawnImpl = spawn } = options;
   let parsed;
   try {
     parsed = new URL(url);
@@ -39,6 +72,15 @@ export function openBrowser(url, options = {}) {
       args = [url];
     } else if (platform === "win32") {
       command = "cmd";
+      args = ["/c", "start", "", url];
+      spawnOpts.windowsHide = true;
+    } else if (
+      platform === "linux" &&
+      !env?.DISPLAY?.trim() &&
+      !env?.WAYLAND_DISPLAY?.trim() &&
+      isWsl(env)
+    ) {
+      command = "cmd.exe";
       args = ["/c", "start", "", url];
       spawnOpts.windowsHide = true;
     }
@@ -69,7 +111,7 @@ export function openBrowser(url, options = {}) {
   });
 }
 
-/** Start a loopback HTTP server on `127.0.0.1` to receive the browser authorization redirect cleanly. */
+/** Start a loopback HTTP server on `127.0.0.1` to receive an explicit browser callback redirect. */
 export async function startLoopbackCallbackServer(expectedState, options = {}) {
   const { host = "127.0.0.1", port = 0 } = options;
   let settled = false;

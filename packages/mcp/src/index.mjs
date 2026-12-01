@@ -66,6 +66,7 @@ Options:
       --url <url>       Override Remote MCP URL (default: ${DEFAULT_MCP_URL})
       --setup           Run cloud account/project setup even in non-interactive mode
       --local-only      Configure local coding agents and SKILL.md only (skip cloud login/setup)
+      --open            Open the default browser automatically without waiting for Enter
       --no-browser      Print authorization URL instead of launching a browser window
       --project <ref>   Supabase project ref (or name) to connect
       --repo <slug>     GitHub repository (owner/repo) to link
@@ -134,6 +135,7 @@ export function parseCliArgs(argv) {
     connectTarget: null,
     setup: false,
     localOnly: false,
+    open: false,
     noBrowser: false,
     project: null,
     repo: null,
@@ -194,6 +196,10 @@ export function parseCliArgs(argv) {
     }
     if (arg === "--local-only") {
       opts.localOnly = true;
+      continue;
+    }
+    if (arg === "--open") {
+      opts.open = true;
       continue;
     }
     if (arg === "--no-browser") {
@@ -293,6 +299,9 @@ export function parseCliArgs(argv) {
   }
   if (opts.setup && opts.localOnly) {
     throw Error("Cannot combine --setup and --local-only");
+  }
+  if (opts.open && opts.noBrowser) {
+    throw Error("Cannot combine --open and --no-browser");
   }
 
   return opts;
@@ -455,6 +464,11 @@ function buildFlowOptions(ctx, args) {
   return {
     appOrigin: ctx.appOrigin,
     noBrowser: args.noBrowser,
+    openImmediately: Boolean(args.open),
+    interactive: ctx.interactive,
+    stdin: ctx.stdin,
+    env: ctx.env,
+    platform: ctx.platform,
     fetchImpl: ctx.fetchImpl,
     openBrowserImpl: ctx.openBrowserImpl,
     startCallbackServerImpl: ctx.startCallbackServerImpl,
@@ -478,6 +492,7 @@ async function fetchStatus(ctx, token) {
 async function performLogin(ctx, args) {
   const result = await runBrowserFlow({
     ...buildFlowOptions(ctx, args),
+    flowLabel: "sign in to SupaBeast",
     startPath: "/api/cli/auth/start",
     pollPath: "/api/cli/auth/poll",
   });
@@ -635,10 +650,11 @@ async function pickSupabaseProject(projects, ctx, args) {
 }
 
 async function connectSupabaseStep(ctx, token, args, log) {
-  log("Authorize Supabase access in your browser to connect your database...");
+  log("Starting Supabase authorization...");
   const flow = await runBrowserFlow({
     ...buildFlowOptions(ctx, args),
     token,
+    flowLabel: "authorize your Supabase account",
     startPath: "/api/cli/supabase/start",
     pollPath: "/api/cli/supabase/projects",
   });
@@ -749,10 +765,11 @@ async function connectGitHubStep(ctx, token, reviewProjectId, args, log) {
     );
   }
 
-  log("Authorize or confirm the SupaBeast GitHub App in your browser...");
+  log("Starting SupaBeast GitHub App authorization...");
   const flow = await runBrowserFlow({
     ...buildFlowOptions(ctx, args),
     token,
+    flowLabel: "authorize the SupaBeast GitHub App",
     startPath: "/api/cli/github/start",
     pollPath: "/api/cli/github/repositories",
     startBody: { review_project_id: reviewProjectId },
@@ -1107,9 +1124,11 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
     // Default command: `init`
     let cloudSummary = null;
     if (shouldRunCloudSetup(opts, interactive)) {
+      log("[1/4] Account sign-in");
       const auth = await ensureAuthenticated(ctx, opts, log);
       const statusData = await maybeSwitchWorkspace(ctx, auth.token, auth.statusData, opts, log);
 
+      log("\n[2/4] Supabase project & Remote MCP");
       let connectedEnv = findPreferredEnvironment(statusData, opts, local);
       const wantsProjectChange =
         Boolean(opts.project) &&
@@ -1159,6 +1178,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
         };
       }
 
+      log("\n[3/4] GitHub repository (optional)");
       let githubResult = null;
       const existingRepo =
         !needsSupabaseConnect && connectedEnv?.repository
@@ -1214,6 +1234,7 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
         supabase: supabaseResult,
         github: githubResult,
       };
+      log("\n[4/4] Local coding agents & SKILL.md");
     }
 
     const explicitClients = [...opts.clients];
@@ -1276,6 +1297,10 @@ export async function runCli(argv = process.argv.slice(2), options = {}) {
 
     return hasErrors ? 1 : 0;
   } catch (error) {
+    if (error && typeof error === "object" && error.code === "ECANCELLED") {
+      stderr.write("Cancelled.\n");
+      return 130;
+    }
     stderr.write(`Error: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }

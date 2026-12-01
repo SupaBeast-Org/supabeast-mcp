@@ -12,6 +12,8 @@ import {
   resolveCredentialsPath,
   saveCredential,
 } from "../packages/mcp/src/credentials.mjs";
+import { runBrowserFlow } from "../packages/mcp/src/api.mjs";
+import { isHeadlessOrRemote } from "../packages/mcp/src/browser.mjs";
 import {
   DEFAULT_MCP_URL,
   parseCliArgs,
@@ -125,12 +127,17 @@ function createMockCloudServer() {
           flow_id: flowId,
           auth_url: `${base}/mock-approve?flow_id=${flowId}`,
           expires_in: 600,
+          poll_interval_ms: 10,
         });
         return;
       }
 
       if (req.method === "POST" && pathname === "/api/cli/auth/poll") {
         const body = await readJson(req);
+        if (typeof state.onAuthPoll === "function") {
+          const custom = state.onAuthPoll(res, body);
+          if (custom) return;
+        }
         const flow = state.flows.get(body.flow_id);
         if (!flow || flow.kind !== "login") {
           sendJson(res, 404, { status: "expired", error: "Expired" });
@@ -200,6 +207,7 @@ function createMockCloudServer() {
           flow_id: flowId,
           auth_url: `${base}/mock-approve?flow_id=${flowId}`,
           expires_in: 600,
+          poll_interval_ms: 10,
         });
         return;
       }
@@ -315,6 +323,7 @@ function createMockCloudServer() {
           auth_url: `${base}/mock-approve?flow_id=${flowId}`,
           review_project_id: body.review_project_id,
           expires_in: 600,
+          poll_interval_ms: 10,
         });
         return;
       }
@@ -492,6 +501,20 @@ test("parseCliArgs supports cloud onboarding commands and validates combinations
   assert.equal(clientSet.scope, "project");
 
   assert.throws(() => parseCliArgs(["init", "--setup", "--local-only"]), /Cannot combine/);
+  assert.throws(() => parseCliArgs(["login", "--open", "--no-browser"]), /Cannot combine/);
+});
+
+test("isHeadlessOrRemote identifies SSH, CI, headless Linux, BROWSER=none, and desktop/WSL sessions", () => {
+  assert.equal(isHeadlessOrRemote({ env: { SSH_CONNECTION: "1.2.3.4 22" }, platform: "darwin" }), true);
+  assert.equal(isHeadlessOrRemote({ env: { CI: "true" }, platform: "darwin" }), true);
+  assert.equal(isHeadlessOrRemote({ env: { GITHUB_ACTIONS: "true" }, platform: "linux" }), true);
+  assert.equal(isHeadlessOrRemote({ env: { BROWSER: "none" }, platform: "darwin" }), true);
+  assert.equal(isHeadlessOrRemote({ env: {}, platform: "linux" }), true);
+
+  assert.equal(isHeadlessOrRemote({ env: { DISPLAY: ":0" }, platform: "linux" }), false);
+  assert.equal(isHeadlessOrRemote({ env: { WAYLAND_DISPLAY: "wayland-0" }, platform: "linux" }), false);
+  assert.equal(isHeadlessOrRemote({ env: { WSL_DISTRO_NAME: "Ubuntu" }, platform: "linux" }), false);
+  assert.equal(isHeadlessOrRemote({ env: {}, platform: "darwin" }), false);
 });
 
 test("cloud CLI flows support login with loopback callback, connect supabase/github, status, logout, and end-to-end init", async () => {
@@ -702,6 +725,239 @@ test("cloud CLI flows support login with loopback callback, connect supabase/git
       assert.equal(mock.state.environments[0].mcp_enabled, true);
       assert.match(streams.getOut(), /Cloud workspace:/);
       assert.match(streams.getOut(), /Remote MCP: enabled/);
+    }
+
+    // 8. Interactive Enter-to-open: prints portable URL first, opens browser only after Enter, and leaves no redirect_uri
+    {
+      clearCredential(origin, { env, homeDir });
+      const stdin = new PassThrough();
+      stdin.isTTY = true;
+      const streams = captureStreams();
+      const openCalls = [];
+      let latestAuthUrl = null;
+      const pending = runCli(["login", "--url", mcpUrl], {
+        cwd,
+        homeDir,
+        env: { ...env },
+        platform: "darwin",
+        stdin,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+        pollIntervalMs: 10,
+        timeoutMs: 5_000,
+        isInteractiveImpl: () => true,
+        openBrowserImpl: async (url) => {
+          openCalls.push(url);
+          await fetch(url, { redirect: "follow" });
+          return { launched: true };
+        },
+      });
+
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline && !streams.getOut().includes("Press Enter to open")) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.equal(openCalls.length, 0);
+      assert.match(streams.getOut(), /To sign in to SupaBeast, open this URL in any browser/);
+      for (const flow of mock.state.flows.values()) {
+        latestAuthUrl = flow;
+      }
+      assert.equal(latestAuthUrl.redirectUri, null);
+
+      stdin.write("\r");
+      const code = await pending;
+      assert.equal(code, 0, streams.getErr());
+      assert.equal(openCalls.length, 1);
+      assert.equal(stdin.listenerCount("data"), 0);
+      stdin.destroy();
+    }
+
+    // 9. Interactive copy/paste into another browser/remote machine WITHOUT pressing Enter + stdin still usable
+    {
+      clearCredential(origin, { env, homeDir });
+      const stdin = new PassThrough();
+      stdin.isTTY = true;
+      const streams = captureStreams();
+      const openCalls = [];
+      const flowCountBefore = mock.state.flows.size;
+      const pending = runCli(["login", "--url", mcpUrl], {
+        cwd,
+        homeDir,
+        env: { ...env },
+        platform: "darwin",
+        stdin,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+        pollIntervalMs: 10,
+        timeoutMs: 5_000,
+        isInteractiveImpl: () => true,
+        openBrowserImpl: async (url) => {
+          openCalls.push(url);
+          return { launched: true };
+        },
+      });
+
+      const deadline = Date.now() + 2_000;
+      let createdFlowId = null;
+      while (Date.now() < deadline && !createdFlowId) {
+        if (mock.state.flows.size > flowCountBefore) {
+          createdFlowId = [...mock.state.flows.keys()].at(-1);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.ok(createdFlowId);
+      // Approve externally without touching stdin at all
+      await fetch(`${origin}/mock-approve?flow_id=${createdFlowId}`);
+      const code = await pending;
+      assert.equal(code, 0, streams.getErr());
+      assert.equal(openCalls.length, 0);
+      assert.equal(stdin.listenerCount("data"), 0);
+      stdin.destroy();
+    }
+
+    // 10. Explicit `useCallbackServer: true` continues supporting loopback acceleration
+    {
+      const flowRes = await runBrowserFlow({
+        appOrigin: origin,
+        startPath: "/api/cli/auth/start",
+        pollPath: "/api/cli/auth/poll",
+        env: {},
+        platform: "darwin",
+        useCallbackServer: true,
+        pollIntervalMs: 10,
+        timeoutMs: 5_000,
+        openBrowserImpl: async (url) => {
+          await fetch(url, { redirect: "follow" });
+          return { launched: true };
+        },
+      });
+      assert.equal(flowRes.data.status, "ready");
+    }
+
+    // 11. Ctrl+C (`\x03`) cancels interactive wait with exit code 130
+    {
+      clearCredential(origin, { env, homeDir });
+      const stdin = new PassThrough();
+      stdin.isTTY = true;
+      const streams = captureStreams();
+      const pending = runCli(["login", "--url", mcpUrl], {
+        cwd,
+        homeDir,
+        env: { ...env },
+        platform: "darwin",
+        stdin,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+        pollIntervalMs: 10,
+        timeoutMs: 5_000,
+        isInteractiveImpl: () => true,
+        openBrowserImpl: async () => ({ launched: true }),
+      });
+
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline && !streams.getOut().includes("Press Enter to open")) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      stdin.write("\x03");
+      const code = await pending;
+      assert.equal(code, 130);
+      assert.match(streams.getErr(), /Cancelled\./);
+      assert.equal(stdin.listenerCount("data"), 0);
+      stdin.destroy();
+    }
+
+    // 12. `--open` launches browser immediately in interactive mode without waiting for Enter
+    {
+      clearCredential(origin, { env, homeDir });
+      const stdin = new PassThrough();
+      stdin.isTTY = true;
+      const streams = captureStreams();
+      const openCalls = [];
+      const code = await runCli(["login", "--open", "--url", mcpUrl], {
+        cwd,
+        homeDir,
+        env: { ...env },
+        platform: "darwin",
+        stdin,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+        pollIntervalMs: 10,
+        timeoutMs: 5_000,
+        isInteractiveImpl: () => true,
+        openBrowserImpl: async (url) => {
+          openCalls.push(url);
+          await fetch(url, { redirect: "follow" });
+          return { launched: true };
+        },
+      });
+      assert.equal(code, 0, streams.getErr());
+      assert.equal(openCalls.length, 1);
+      stdin.destroy();
+    }
+
+    // 13. Poll loop retries transient network error, 429 Retry-After, and 503 cleanly
+    {
+      clearCredential(origin, { env, homeDir });
+      let pollAttempt = 0;
+      const baseFetch = fetch;
+      const flakyFetch = async (url, init) => {
+        if (String(url).endsWith("/api/cli/auth/poll")) {
+          pollAttempt++;
+          if (pollAttempt === 1) {
+            throw Error("transient ECONNRESET");
+          }
+          if (pollAttempt === 2) {
+            return new Response(JSON.stringify({ error: "Too many attempts" }), {
+              status: 429,
+              headers: { "Content-Type": "application/json", "Retry-After": "0" },
+            });
+          }
+          if (pollAttempt === 3) {
+            return new Response(JSON.stringify({ error: "Service unavailable" }), {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+        }
+        return baseFetch(url, init);
+      };
+
+      const streams = captureStreams();
+      const code = await runCli(["login", "--url", mcpUrl, "--json"], {
+        cwd,
+        homeDir,
+        env,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+        pollIntervalMs: 10,
+        fetchImpl: flakyFetch,
+        openBrowserImpl: openAndFollow,
+      });
+      assert.equal(code, 0, streams.getErr());
+      assert.ok(pollAttempt >= 4);
+    }
+
+    // 14. Clear diagnostic error when target host returns 401 ("Sign in first.") or 404 HTML on /api/cli/auth/start
+    {
+      const streams = captureStreams();
+      const code = await runCli(["login", "--url", mcpUrl], {
+        cwd,
+        homeDir,
+        env,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
+        fetchImpl: async () =>
+          new Response("<p>Sign in first.</p>", {
+            status: 401,
+            headers: { "Content-Type": "text/html" },
+          }),
+      });
+      assert.equal(code, 1);
+      assert.match(
+        streams.getErr(),
+        /CLI authentication at .* failed \(HTTP 401.*Confirm .* has CLI onboarding deployed/,
+      );
     }
   } finally {
     await mock.close();
