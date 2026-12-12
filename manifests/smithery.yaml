@@ -21,3 +21,4 @@ tools:
   - get_finding
   - record_deployment
   - get_before_after
+  - list_improvements
