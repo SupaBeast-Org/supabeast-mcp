@@ -61,6 +61,9 @@ test("SKILL.md teaches the complete read-only workflow and exact MCP tool names"
     assert.ok(skill.includes(tool), `Expected SKILL.md to reference ${tool}`);
   }
   assert.ok(skill.includes("deployment_event_id"), "Expected SKILL.md to reference deployment_event_id");
+  assert.match(skill, /Publish to ledger/);
+  assert.match(skill, /Never publish on the developer’s behalf/);
+  assert.match(skill, /Manage public listings/);
   assert.ok(skill.includes("speed_receipt_url"), "Expected SKILL.md to reference speed_receipt_url");
 });
 

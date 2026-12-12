@@ -66,6 +66,8 @@ Workspace owners and admins can use `record_deployment` as an **optional manual 
 2. Call `get_before_after` with exactly one selector (`finding_id`, `measurement_id`, `deployment_event_id`, `marker_id`, or `query_id`, plus optional `user_id` with `query_id`) and optional `window_hours` (`0.5`, `1`, `6`, or `24`). Inspect matched pre/post weighted latency, call volume, window coverage, `coverage_gaps`, and `speed_receipt_url` when available.
 3. Report the observed comparison with its `status`, any coverage gaps or workload shifts, and the receipt link when available.
 
+4. If the developer asks to publish a settled verified latency improvement, direct a workspace owner or admin to the Speed Receipt in **Overview**. After creating an anonymized link, they can choose **Publish to ledger** for [Verified Speedups](https://supabeast.com/speedups/). A receipt link alone does not list a result. Never publish on the developer’s behalf. Use **Overview → Manage public listings** to remove a listing while keeping the link active.
+
 ## Tools Reference
 
 | Tool | Purpose | Key Arguments |

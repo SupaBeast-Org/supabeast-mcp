@@ -132,6 +132,14 @@ Ask *“Show me the PNG preview for this snapshot.”* Open the private `snapsho
 2. To share online, a workspace owner or admin can choose **Create public link**, then **Copy link**. Anyone with that public URL can view and download the card. Keep the preview URL private.
 3. To stop sharing, open the public page and choose **Manage link** → **Revoke link**. This disables the page and PNG. Previously saved images and cached social previews can remain.
 
+## Verified Speedups
+
+[Verified Speedups](https://supabeast.com/speedups/) shows up to 50 recent, opt-in Speed Receipts. Each entry shows the optimization category, before and after mean latency and call counts, percentage change, and PostgreSQL version. It omits identifiers, SQL and the receipt link.
+
+To contribute, open an eligible Speed Receipt in **Overview**. Create an anonymized link if needed, then choose **Publish to ledger** and confirm. Only a workspace owner or admin can publish. Sharing a link or receiving a receipt by email leaves the result off the ledger.
+
+Use **Overview → Manage public listings** to remove a result and keep the receipt link active. Revoking the link also removes the result. Copies saved elsewhere may remain.
+
 ## Security & Privacy
 
 SupaBeast is built around strict read-only metadata inspection. Read the full [Read-Only Security & Privacy Architecture FAQ](./SECURITY.md) — covering zero row access, zero PII literal storage, 1s/5s statement timeouts, and instant OAuth revocation.
