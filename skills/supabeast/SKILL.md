@@ -1,6 +1,6 @@
 ---
 name: supabeast
-description: Diagnose and verify Supabase PostgreSQL production performance issues (slow queries, RPCs, missing indexes, RLS overhead, lock contention, and before/after speedup measurement) using the read-only SupaBeast Remote MCP.
+description: Diagnose Supabase PostgreSQL production performance issues (slow queries, RPCs, missing indexes, RLS overhead, lock contention), share anonymized Hotspot Snapshots, and verify speedups using the read-only SupaBeast Remote MCP.
 license: MIT
 ---
 
@@ -30,6 +30,15 @@ For each target hotspot or finding:
 1. **Table, index, write-load & RLS metadata:** Call `inspect_table_context` with up to 10 schema-qualified names (`public.<table>` or `private.<table>`), or omit `tables` to inspect top flagged/heaviest tables. Check existing indexes, missing foreign-key indexes, tuple write load, and RLS policy presence.
 2. **PL/pgSQL & view dependency chains:** When a hotspot involves an RPC/function or view, call `trace_rpc` with either `{ "routine": "public.<name>", "signature": "..." }` or `{ "query_id": "<id>", "user_id": "<id>" }` to map routine dependencies, `security_invoker` view chains, `SECURITY DEFINER`/`INVOKER` role transitions, and RLS applicability.
 3. **Generic query plan:** Call `explain_query` with either `{ "query_id": "<id>", "user_id": "<id>" }` or `{ "sql": "<SELECT or non-recursive WITH over public/private tables>" }`. This uses PostgreSQL `GENERIC_PLAN TRUE, ANALYZE FALSE` under strict read-only timeouts and returns structural plan metadata without executing the query or reading rows.
+
+#### Offer a Day-1 Hotspot Snapshot
+
+After a meaningful discovery in Step 1 or 2, offer a copyable Hotspot Snapshot once if the tool returned a nonempty `snapshot_markdown`. If the developer already asked for a snapshot, show it directly.
+
+- Use `get_production_hotspots` for the top query's share of sampled execution time, calls and mean latency. Keep the cumulative baseline or sampled interval label. A snapshot cannot establish CPU usage, a root cause, or a verified speedup.
+- Use `trace_rpc` for a static dependency summary of the selected RPC. It does not measure latency or show which paths ran.
+- On request, put only the matching `snapshot_markdown` value verbatim in a fenced Markdown block. Never include the surrounding tool response, identifiers, SQL, diagnostic text or local code. Never post automatically.
+- If the field is null, empty or missing, say the snapshot is unavailable. Never reconstruct it from private evidence.
 
 ### 3. Correlate Locally in This Repository
 

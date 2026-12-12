@@ -64,6 +64,20 @@ test("SKILL.md teaches the complete read-only workflow and exact MCP tool names"
   assert.ok(skill.includes("speed_receipt_url"), "Expected SKILL.md to reference speed_receipt_url");
 });
 
+test("Hotspot Snapshots use only server-rendered Markdown and require user intent", () => {
+  const skill = readFileSync(path.join(repoRoot, "skills/supabeast/SKILL.md"), "utf8");
+  const snapshot = skill.split("#### Offer a Day-1 Hotspot Snapshot")[1]?.split("### 3.")[0];
+  assert.ok(snapshot);
+  for (const phrase of [
+    "get_production_hotspots", "trace_rpc", "snapshot_markdown", "On request",
+    "verbatim", "Never post automatically", "Never reconstruct",
+  ]) {
+    assert.ok(snapshot.includes(phrase), `Missing snapshot guidance: ${phrase}`);
+  }
+  const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+  assert.match(readme, /Only the `snapshot_markdown` field is intended for sharing/);
+});
+
 test("all MCP directory manifests are valid and consistent", () => {
   const server = readJson("manifests/server.json");
   assert.equal(server.version, PACKAGE_VERSION);

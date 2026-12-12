@@ -106,6 +106,24 @@ Once connected, ask your coding agent: *"List my top production hotspots with Su
 
 See [skills/supabeast/SKILL.md](./skills/supabeast/SKILL.md) for the complete agent workflow and [SECURITY.md](./SECURITY.md) for the read-only security architecture FAQ.
 
+## Share a Day-1 Hotspot Snapshot
+
+Ask your agent *“Give me a copyable Hotspot Snapshot of my top production query.”* You can do this before deploying a fix. For example, a first sample might produce the following Markdown.
+
+```markdown
+### SupaBeast Hotspot Snapshot
+
+One query accounted for **83.33%** of execution time across comparable statements in this sample.
+
+**100 calls** · **25 ms** per call on average
+
+Cumulative baseline · PostgreSQL 17.6 · [SupaBeast](https://supabeast.com)
+```
+
+`get_production_hotspots` summarizes the top query in the cumulative baseline or sampled intervals. For an RPC, ask for a snapshot of its dependency trace. `trace_rpc` reports routine and relation counts without attributing runtime. Use a Speed Receipt to show a measured improvement after deployment.
+
+Only the `snapshot_markdown` field is intended for sharing. It omits SQL, names and identifiers. The rest of the response stays private. Review the metrics and PostgreSQL version before copying them. SupaBeast publishes nothing automatically. If there is insufficient evidence, the field is `null`.
+
 ## Security & Privacy
 
 SupaBeast is built around strict read-only metadata inspection. Read the full [Read-Only Security & Privacy Architecture FAQ](./SECURITY.md) — covering zero row access, zero PII literal storage, 1s/5s statement timeouts, and instant OAuth revocation.
