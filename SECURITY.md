@@ -20,11 +20,11 @@ SupaBeast is engineered so coding agents can diagnose real Supabase PostgreSQL b
 
 ## 4. Does my coding agent ever see my Supabase database password or OAuth tokens?
 
-**No.** Your Supabase database connection stays encrypted server-side inside SupaBeast. Your coding agent only holds an OAuth 2.1 access token (`findings:read` by default, plus optional `rechecks:write`) scoped strictly to a single workspace environment.
+**No.** Your Supabase database connection and its credentials stay encrypted server-side inside SupaBeast. Your coding agent holds either a SupaBeast OAuth 2.1 access token (`findings:read` by default, plus optional `rechecks:write`) or a revocable 30-day read-only Bearer connection token for headless or ACP clients such as T3 Code and Antigravity. Both token types are scoped strictly to a single workspace environment.
 
 ## 5. How do I revoke access?
 
-You can disconnect a coding agent immediately from **Workspace Settings → Coding Agents** at [`https://app.supabeast.com/connections/coding-agents`](https://app.supabeast.com/connections/coding-agents) or revoke its token via `https://app.supabeast.com/mcp/oauth/revoke`. You can also revoke SupaBeast's Supabase OAuth grant at any time from your Supabase dashboard.
+You can disconnect a coding agent immediately from [**Connections**](https://app.supabeast.com/connections) or revoke its OAuth token via `https://app.supabeast.com/mcp/oauth/revoke`. You can also revoke SupaBeast's Supabase OAuth grant at any time from your Supabase dashboard.
 
 ## 6. How does SupaBeast protect agents against prompt injection?
 

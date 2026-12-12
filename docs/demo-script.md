@@ -22,8 +22,8 @@ Use this storyboard to capture a clean terminal/editor demo for MCP directory li
    - Read-only `inspect_table_context` / `trace_rpc` / `explain_query` output (generic plan only, zero rows)
 3. **0:25–0:35 — Local repo fix correlated with production evidence**
    Show the agent locating the matching migration/query in the open repo and adding a targeted `CREATE INDEX CONCURRENTLY` or query fix.
-4. **0:35–0:45 — Record deploy & before/after verification**
-   Show `record_deployment` + `get_before_after` before/after comparison summary.
+4. **0:35–0:45 — Verify an automatically detected rollout**
+   Use `list_improvements` to show a previously deployed change that SupaBeast detected automatically and has finished measuring. Open its `deployment_event_id` with `get_before_after`, show the matched before/after latency and observed speedup, then highlight the shareable `speed_receipt_url`. Mention that `record_deployment` is an optional manual override.
 
 ## Recording Tips
 

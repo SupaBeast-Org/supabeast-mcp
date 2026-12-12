@@ -101,7 +101,8 @@ Once connected, ask your coding agent: *"List my top production hotspots with Su
 - **`explain_query`** — Timeout-capped `GENERIC_PLAN` structural query plans (never `EXPLAIN ANALYZE`)
 - **`get_health_signals`** — Supabase Advisor lints, active/blocked locks, and API/Auth/Storage/Edge error comparisons
 - **`list_findings` / `get_finding`** — Qualified findings and Day-1 catalog leads
-- **`record_deployment` / `get_before_after`** — Record rollouts and verify real production before/after speedups
+- **`list_improvements`** — Zero-argument overview of auto-detected production changes, verified speedups, `calls_reduced` wins, regressions, active observations, and shareable `speed_receipt_url` links
+- **`get_before_after` / `record_deployment`** — Matched before/after production comparisons (by finding, hotspot, or `deployment_event_id`), plus an optional manual rollout override
 
 See [skills/supabeast/SKILL.md](./skills/supabeast/SKILL.md) for the complete agent workflow and [SECURITY.md](./SECURITY.md) for the read-only security architecture FAQ.
 

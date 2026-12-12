@@ -54,15 +54,19 @@ test("SKILL.md teaches the complete read-only workflow and exact MCP tool names"
     "get_finding",
     "record_deployment",
     "get_before_after",
+    "list_improvements",
     "get_recheck",
     "queue_recheck",
   ]) {
     assert.ok(skill.includes(tool), `Expected SKILL.md to reference ${tool}`);
   }
+  assert.ok(skill.includes("deployment_event_id"), "Expected SKILL.md to reference deployment_event_id");
+  assert.ok(skill.includes("speed_receipt_url"), "Expected SKILL.md to reference speed_receipt_url");
 });
 
 test("all MCP directory manifests are valid and consistent", () => {
   const server = readJson("manifests/server.json");
+  assert.equal(server.version, PACKAGE_VERSION);
   assert.equal(server.websiteUrl, "https://supabeast.com");
   assert.equal(server.remotes[0].url, DEFAULT_MCP_URL);
   assert.equal(server.repository.url, "https://github.com/SupaBeast-Org/supabeast-mcp");
@@ -88,6 +92,7 @@ test("all MCP directory manifests are valid and consistent", () => {
   assert.ok(smithery.includes("homepage: https://supabeast.com"));
   assert.ok(smithery.includes(`url: ${DEFAULT_MCP_URL}`));
   assert.ok(smithery.includes("license: MIT"));
+  assert.ok(smithery.includes("- list_improvements"));
 
   for (const manifestFile of [
     "manifests/server.json",
@@ -100,6 +105,15 @@ test("all MCP directory manifests are valid and consistent", () => {
     const raw = readFileSync(path.join(repoRoot, manifestFile), "utf8");
     assert.ok(!raw.includes("supabeast.dev"), `Unexpected supabeast.dev in ${manifestFile}`);
   }
+});
+
+test("launch docs reference the improvements tool and current Connections URL", () => {
+  const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+  assert.ok(readme.includes("list_improvements"), "Expected README.md to reference list_improvements");
+
+  const security = readFileSync(path.join(repoRoot, "SECURITY.md"), "utf8");
+  assert.ok(security.includes("https://app.supabeast.com/connections"));
+  assert.ok(!security.includes("/connections/coding-agents"));
 });
 
 test("IP boundary audit passes on repo and catches leaked internal patterns", () => {
