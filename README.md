@@ -122,7 +122,15 @@ Cumulative baseline · PostgreSQL 17.6 · [SupaBeast](https://supabeast.com)
 
 `get_production_hotspots` summarizes the top query in the cumulative baseline or sampled intervals. For an RPC, ask for a snapshot of its dependency trace. `trace_rpc` reports routine and relation counts without attributing runtime. Use a Speed Receipt to show a measured improvement after deployment.
 
-Only the `snapshot_markdown` field is intended for sharing. It omits SQL, names and identifiers. The rest of the response stays private. Review the metrics and PostgreSQL version before copying them. SupaBeast publishes nothing automatically. If there is insufficient evidence, the field is `null`.
+Only the `snapshot_markdown` field is intended for sharing directly from the tool response. It omits SQL, names and identifiers. Review the metrics and PostgreSQL version before copying them. If there is insufficient evidence, no snapshot is available.
+
+### Download a card or create a public link
+
+Ask *“Show me the PNG preview for this snapshot.”* Open the private `snapshot_preview_url` in the original workspace within 24 hours. If it expires, request a fresh snapshot.
+
+1. Choose **Download PNG** to save a 1200×630 card without publishing anything.
+2. To share online, a workspace owner or admin can choose **Create public link**, then **Copy link**. Anyone with that public URL can view and download the card. Keep the preview URL private.
+3. To stop sharing, open the public page and choose **Manage link** → **Revoke link**. This disables the page and PNG. Previously saved images and cached social previews can remain.
 
 ## Security & Privacy
 

@@ -37,8 +37,10 @@ After a meaningful discovery in Step 1 or 2, offer a copyable Hotspot Snapshot o
 
 - Use `get_production_hotspots` for the top query's share of sampled execution time, calls and mean latency. Keep the cumulative baseline or sampled interval label. A snapshot cannot establish CPU usage, a root cause, or a verified speedup.
 - Use `trace_rpc` for a static dependency summary of the selected RPC. It does not measure latency or show which paths ran.
-- On request, put only the matching `snapshot_markdown` value verbatim in a fenced Markdown block. Never include the surrounding tool response, identifiers, SQL, diagnostic text or local code. Never post automatically.
-- If the field is null, empty or missing, say the snapshot is unavailable. Never reconstruct it from private evidence.
+- On request for Markdown, put only the matching `snapshot_markdown` value verbatim in a fenced Markdown block. Never include the surrounding tool response, identifiers, SQL, diagnostic text or local code. Never post automatically.
+- For a PNG or public link, give the developer the matching `snapshot_preview_url` privately, outside the shareable text. Only use a preview on the connected SupaBeast origin at `/snapshot/preview`. Never publish the preview URL. It requires a workspace session and expires after 24 hours.
+- Explain that **Download PNG** saves a private copy. Only a workspace owner or admin can choose **Create public link** and **Copy link**. Anyone with the public link can see the card. Use **Manage link** → **Revoke link** to disable it. Leave those actions to the developer.
+- If the requested field is null, empty or missing, say that format is unavailable. Never reconstruct it from private evidence.
 
 ### 3. Correlate Locally in This Repository
 

@@ -71,11 +71,14 @@ test("Hotspot Snapshots use only server-rendered Markdown and require user inten
   for (const phrase of [
     "get_production_hotspots", "trace_rpc", "snapshot_markdown", "On request",
     "verbatim", "Never post automatically", "Never reconstruct",
+    "snapshot_preview_url", "Never publish the preview URL", "24 hours",
+    "Download PNG", "Create public link", "Revoke link",
   ]) {
     assert.ok(snapshot.includes(phrase), `Missing snapshot guidance: ${phrase}`);
   }
   const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
   assert.match(readme, /Only the `snapshot_markdown` field is intended for sharing/);
+  assert.match(readme, /Keep the preview URL private/);
 });
 
 test("all MCP directory manifests are valid and consistent", () => {
