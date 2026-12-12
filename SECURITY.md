@@ -33,3 +33,9 @@ Project identifiers, routine names, table names, SQL templates, and plan strings
 ## 7. What is open source in this repository vs. proprietary?
 
 This repository (`SupaBeast-Org/supabeast-mcp`) is MIT-licensed and contains **only** the public companion `SKILL.md`, zero-dependency `npx` setup CLI, public client guides, and MCP directory manifests. SupaBeast's hosted backend, collectors, and qualification pipelines remain private.
+
+## 8. Who can see a Hotspot Snapshot?
+
+The private preview requires membership in the original workspace and expires after 24 hours. Opening it or downloading a PNG does not publish anything. A workspace owner or admin can explicitly create a public link. The public page and social preview expose the displayed metrics, measurement scope and PostgreSQL version. They omit SQL, project identifiers, schema and routine names, and raw diagnostics.
+
+Anyone with the public URL can view the card until a workspace owner or admin revokes it. Revocation disables both the page and image URL. Copies downloaded or cached elsewhere may persist.

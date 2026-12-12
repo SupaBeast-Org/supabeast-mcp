@@ -61,7 +61,27 @@ test("SKILL.md teaches the complete read-only workflow and exact MCP tool names"
     assert.ok(skill.includes(tool), `Expected SKILL.md to reference ${tool}`);
   }
   assert.ok(skill.includes("deployment_event_id"), "Expected SKILL.md to reference deployment_event_id");
+  assert.match(skill, /Publish to ledger/);
+  assert.match(skill, /Never publish on the developer’s behalf/);
+  assert.match(skill, /Manage public listings/);
   assert.ok(skill.includes("speed_receipt_url"), "Expected SKILL.md to reference speed_receipt_url");
+});
+
+test("Hotspot Snapshots use only server-rendered Markdown and require user intent", () => {
+  const skill = readFileSync(path.join(repoRoot, "skills/supabeast/SKILL.md"), "utf8");
+  const snapshot = skill.split("#### Offer a Day-1 Hotspot Snapshot")[1]?.split("### 3.")[0];
+  assert.ok(snapshot);
+  for (const phrase of [
+    "get_production_hotspots", "trace_rpc", "snapshot_markdown", "On request",
+    "verbatim", "Never post automatically", "Never reconstruct",
+    "snapshot_preview_url", "Never publish the preview URL", "24 hours",
+    "Download PNG", "Create public link", "Revoke link",
+  ]) {
+    assert.ok(snapshot.includes(phrase), `Missing snapshot guidance: ${phrase}`);
+  }
+  const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+  assert.match(readme, /Only the `snapshot_markdown` field is intended for sharing/);
+  assert.match(readme, /Keep the preview URL private/);
 });
 
 test("all MCP directory manifests are valid and consistent", () => {

@@ -106,6 +106,40 @@ Once connected, ask your coding agent: *"List my top production hotspots with Su
 
 See [skills/supabeast/SKILL.md](./skills/supabeast/SKILL.md) for the complete agent workflow and [SECURITY.md](./SECURITY.md) for the read-only security architecture FAQ.
 
+## Share a Day-1 Hotspot Snapshot
+
+Ask your agent *“Give me a copyable Hotspot Snapshot of my top production query.”* You can do this before deploying a fix. For example, a first sample might produce the following Markdown.
+
+```markdown
+### SupaBeast Hotspot Snapshot
+
+One query accounted for **83.33%** of execution time across comparable statements in this sample.
+
+**100 calls** · **25 ms** per call on average
+
+Cumulative baseline · PostgreSQL 17.6 · [SupaBeast](https://supabeast.com)
+```
+
+`get_production_hotspots` summarizes the top query in the cumulative baseline or sampled intervals. For an RPC, ask for a snapshot of its dependency trace. `trace_rpc` reports routine and relation counts without attributing runtime. Use a Speed Receipt to show a measured improvement after deployment.
+
+Only the `snapshot_markdown` field is intended for sharing directly from the tool response. It omits SQL, names and identifiers. Review the metrics and PostgreSQL version before copying them. If there is insufficient evidence, no snapshot is available.
+
+### Download a card or create a public link
+
+Ask *“Show me the PNG preview for this snapshot.”* Open the private `snapshot_preview_url` in the original workspace within 24 hours. If it expires, request a fresh snapshot.
+
+1. Choose **Download PNG** to save a 1200×630 card without publishing anything.
+2. To share online, a workspace owner or admin can choose **Create public link**, then **Copy link**. Anyone with that public URL can view and download the card. Keep the preview URL private.
+3. To stop sharing, open the public page and choose **Manage link** → **Revoke link**. This disables the page and PNG. Previously saved images and cached social previews can remain.
+
+## Verified Speedups
+
+[Verified Speedups](https://supabeast.com/speedups/) shows up to 50 recent, opt-in Speed Receipts. Each entry shows the optimization category, before and after mean latency and call counts, percentage change, and PostgreSQL version. It omits identifiers, SQL and the receipt link.
+
+To contribute, open an eligible Speed Receipt in **Overview**. Create an anonymized link if needed, then choose **Publish to ledger** and confirm. Only a workspace owner or admin can publish. Sharing a link or receiving a receipt by email leaves the result off the ledger.
+
+Use **Overview → Manage public listings** to remove a result and keep the receipt link active. Revoking the link also removes the result. Copies saved elsewhere may remain.
+
 ## Security & Privacy
 
 SupaBeast is built around strict read-only metadata inspection. Read the full [Read-Only Security & Privacy Architecture FAQ](./SECURITY.md) — covering zero row access, zero PII literal storage, 1s/5s statement timeouts, and instant OAuth revocation.
